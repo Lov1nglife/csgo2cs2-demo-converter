@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>CsgoHighlightDirector</AssemblyName>
+    <RootNamespace>CsgoHighlightDirector</RootNamespace>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <Cs2Root Condition="'$(Cs2Root)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive</Cs2Root>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="CounterStrikeSharp.API">
+      <HintPath>$(Cs2Root)\game\csgo\addons\counterstrikesharp\api\CounterStrikeSharp.API.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

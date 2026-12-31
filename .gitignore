@@ -1,0 +1,10 @@
+node_modules/
+output/
+settings.json
+*.log
+*.tmp
+CSGO2CS2.exe
+tools/cs2-replay-cache/
+tools/cs2-director-plugin/bin/
+tools/cs2-director-plugin/obj/
+!tools/cs2-replay-cache/avatars/team-logos/
