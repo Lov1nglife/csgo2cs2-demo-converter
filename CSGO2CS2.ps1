@@ -56,7 +56,7 @@ namespace CSGO2CS2App {
 $script:Root = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $script:SettingsPath = Join-Path $script:Root 'settings.json'
 $script:MapProfilesPath = Join-Path $script:Root 'tools\cs2-replay-cache\map-profiles.json'
-$script:AppVersion = '1.1.0'
+$script:AppVersion = '1.1.1'
 try {
     $pkgFile = Join-Path $script:Root 'package.json'
     if (Test-Path -LiteralPath $pkgFile -PathType Leaf) {
@@ -438,6 +438,9 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace CSGO2CS2App {
@@ -796,6 +799,203 @@ namespace CSGO2CS2App {
             using (Pen sep = new Pen(ThemePalette.Border, 1f)) {
                 g.DrawLine(sep, e.Bounds.X + 6, e.Bounds.Bottom - 1, e.Bounds.Right - 6, e.Bounds.Bottom - 1);
             }
+        }
+    }
+
+    public static class AvatarCompositor {
+        public static bool HasAlpha(Bitmap src) {
+            if (src == null || !Image.IsAlphaPixelFormat(src.PixelFormat)) return false;
+            int w = src.Width, h = src.Height;
+            if (w <= 0 || h <= 0) return false;
+            using (Bitmap argb = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {
+                using (Graphics g = Graphics.FromImage(argb)) {
+                    g.CompositingMode = CompositingMode.SourceCopy;
+                    g.Clear(Color.Transparent);
+                    g.DrawImage(src, new Rectangle(0, 0, w, h), 0, 0, w, h, GraphicsUnit.Pixel);
+                }
+                BitmapData bd = argb.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try {
+                    int stride = Math.Abs(bd.Stride);
+                    byte[] px = new byte[stride * h];
+                    Marshal.Copy(bd.Scan0, px, 0, px.Length);
+                    int trans = 0;
+                    bool cornerTrans = false;
+                    for (int y = 0; y < h; y++) {
+                        int row = y * stride;
+                        for (int x = 0; x < w; x++) {
+                            byte a = px[row + x * 4 + 3];
+                            if (a < 250) {
+                                trans++;
+                                if ((x == 0 || x == w - 1) && (y == 0 || y == h - 1)) cornerTrans = true;
+                            }
+                        }
+                    }
+                    return trans > 0 && (cornerTrans || trans >= Math.Max(4, (w * h) / 200));
+                } finally {
+                    argb.UnlockBits(bd);
+                }
+            }
+        }
+
+        public static byte[] BuildAvatarPngBytes(Bitmap src, string bgMode) {
+            if (src == null || src.Width <= 0 || src.Height <= 0) return null;
+            int w = src.Width, h = src.Height;
+            using (Bitmap argb = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {
+                using (Graphics g = Graphics.FromImage(argb)) {
+                    g.CompositingMode = CompositingMode.SourceCopy;
+                    g.Clear(Color.Transparent);
+                    g.DrawImage(src, new Rectangle(0, 0, w, h), 0, 0, w, h, GraphicsUnit.Pixel);
+                }
+                BitmapData bd = argb.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+                int minX = w, minY = h, maxX = -1, maxY = -1;
+                bool hasAlpha = false;
+                Color bgColor = Color.FromArgb(255, 0, 0, 0);
+                try {
+                    int stride = Math.Abs(bd.Stride);
+                    byte[] px = new byte[stride * h];
+                    Marshal.Copy(bd.Scan0, px, 0, px.Length);
+
+                    int transparentCount = 0;
+                    bool cornerTransparent = false;
+                    double sumW = 0, sumLumW = 0, sumSatW = 0, sumMaxChW = 0, darkW = 0, lightW = 0;
+
+                    for (int y = 0; y < h; y++) {
+                        int row = y * stride;
+                        for (int x = 0; x < w; x++) {
+                            int o = row + x * 4;
+                            byte b = px[o];
+                            byte gg = px[o + 1];
+                            byte r = px[o + 2];
+                            byte a = px[o + 3];
+                            if (a < 250) {
+                                transparentCount++;
+                                if ((x == 0 || x == w - 1) && (y == 0 || y == h - 1)) cornerTransparent = true;
+                            }
+                            if (a >= 16) {
+                                if (x < minX) minX = x;
+                                if (x > maxX) maxX = x;
+                                if (y < minY) minY = y;
+                                if (y > maxY) maxY = y;
+                            }
+                            if (a >= 40) {
+                                double wt = a / 255.0;
+                                double lum = 0.299 * r + 0.587 * gg + 0.114 * b;
+                                int maxCh = Math.Max(r, Math.Max(gg, b));
+                                int minCh = Math.Min(r, Math.Min(gg, b));
+                                double sat = maxCh - minCh;
+                                sumW += wt;
+                                sumLumW += lum * wt;
+                                sumSatW += sat * wt;
+                                sumMaxChW += maxCh * wt;
+                                if (lum < 65.0 && maxCh < 100) darkW += wt;
+                                if (lum > 190.0 || maxCh > 215) lightW += wt;
+                            }
+                        }
+                    }
+
+                    hasAlpha = transparentCount > 0 && (cornerTransparent || transparentCount >= Math.Max(4, (w * h) / 200));
+                    if (hasAlpha) {
+                        string mode = (bgMode ?? "auto").Trim().ToLowerInvariant();
+                        double avgLum = sumW > 0 ? (sumLumW / sumW) : 128.0;
+                        double avgSat = sumW > 0 ? (sumSatW / sumW) : 0.0;
+                        double avgMaxCh = sumW > 0 ? (sumMaxChW / sumW) : 128.0;
+                        double darkFrac = sumW > 0 ? (darkW / sumW) : 0.0;
+                        double lightFrac = sumW > 0 ? (lightW / sumW) : 0.0;
+
+                        if (mode == "white") {
+                            bgColor = Color.FromArgb(255, 255, 255, 255);
+                        } else if (mode == "soft_white") {
+                            bgColor = Color.FromArgb(255, 244, 246, 249);
+                        } else if (mode == "gray") {
+                            bgColor = Color.FromArgb(255, 110, 116, 128);
+                        } else if (mode == "dark_invert") {
+                            bgColor = Color.FromArgb(255, 0, 0, 0);
+                            if (avgLum < 95.0 && avgSat < 55.0) {
+                                for (int y = 0; y < h; y++) {
+                                    int row = y * stride;
+                                    for (int x = 0; x < w; x++) {
+                                        int o = row + x * 4;
+                                        if (px[o + 3] > 0) {
+                                            px[o] = (byte)(255 - px[o]);
+                                            px[o + 1] = (byte)(255 - px[o + 1]);
+                                            px[o + 2] = (byte)(255 - px[o + 2]);
+                                        }
+                                    }
+                                }
+                                Marshal.Copy(px, 0, bd.Scan0, px.Length);
+                            } else if (avgLum < 85.0 && avgMaxCh < 115.0) {
+                                for (int y = 0; y < h; y++) {
+                                    int row = y * stride;
+                                    for (int x = 0; x < w; x++) {
+                                        int o = row + x * 4;
+                                        if (px[o + 3] > 0) {
+                                            px[o] = (byte)Math.Min(255, px[o] + 95);
+                                            px[o + 1] = (byte)Math.Min(255, px[o + 1] + 95);
+                                            px[o + 2] = (byte)Math.Min(255, px[o + 2] + 95);
+                                        }
+                                    }
+                                }
+                                Marshal.Copy(px, 0, bd.Scan0, px.Length);
+                            }
+                        } else if (mode == "black") {
+                            bgColor = Color.FromArgb(255, 0, 0, 0);
+                        } else {
+                            if (darkFrac >= 0.22 && lightFrac >= 0.22) {
+                                bgColor = Color.FromArgb(255, 110, 116, 128);
+                            } else if ((avgLum < 90.0 && avgMaxCh < 115.0) || (darkFrac >= 0.65 && lightFrac < 0.15)) {
+                                bgColor = Color.FromArgb(255, 244, 246, 249);
+                            } else {
+                                bgColor = Color.FromArgb(255, 0, 0, 0);
+                            }
+                        }
+                    }
+                } finally {
+                    argb.UnlockBits(bd);
+                }
+
+                Rectangle srcRect;
+                if (hasAlpha && minX <= maxX && minY <= maxY) {
+                    int tx = Math.Max(0, minX - 1);
+                    int ty = Math.Max(0, minY - 1);
+                    int tr = Math.Min(w - 1, maxX + 1);
+                    int tb = Math.Min(h - 1, maxY + 1);
+                    srcRect = new Rectangle(tx, ty, Math.Max(1, tr - tx + 1), Math.Max(1, tb - ty + 1));
+                } else if (hasAlpha) {
+                    srcRect = new Rectangle(0, 0, w, h);
+                } else {
+                    int side = Math.Min(w, h);
+                    srcRect = new Rectangle((w - side) / 2, (h - side) / 2, side, side);
+                }
+
+                int[] sizes = new[] { 64, 48, 36, 32 };
+                foreach (int canvasSz in sizes) {
+                    using (Bitmap outBmp = new Bitmap(canvasSz, canvasSz, PixelFormat.Format24bppRgb)) {
+                        using (Graphics og = Graphics.FromImage(outBmp)) {
+                            og.Clear(bgColor);
+                            og.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            og.SmoothingMode = SmoothingMode.HighQuality;
+                            og.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                            if (hasAlpha) {
+                                int maxInner = (int)Math.Round(canvasSz * 0.84);
+                                double sc = Math.Min(maxInner / (double)srcRect.Width, maxInner / (double)srcRect.Height);
+                                int dw = Math.Max(1, (int)Math.Round(srcRect.Width * sc));
+                                int dh = Math.Max(1, (int)Math.Round(srcRect.Height * sc));
+                                int dx = (canvasSz - dw) / 2;
+                                int dy = (canvasSz - dh) / 2;
+                                og.DrawImage(argb, new Rectangle(dx, dy, dw, dh), srcRect, GraphicsUnit.Pixel);
+                            } else {
+                                og.DrawImage(argb, new Rectangle(0, 0, canvasSz, canvasSz), srcRect, GraphicsUnit.Pixel);
+                            }
+                        }
+                        using (MemoryStream ms = new MemoryStream()) {
+                            outBmp.Save(ms, ImageFormat.Png);
+                            byte[] png = ms.ToArray();
+                            if (png.Length > 8 && png.Length <= 16384) return png;
+                        }
+                    }
+                }
+            }
+            return null;
         }
     }
 }
@@ -1501,10 +1701,17 @@ function Get-CsgoToCs2AvatarSummary([string]$SourceDemoPath = '') {
     return [pscustomobject]@{ total = $players.Count; matched = $matched; dir = $avatarsDir }
 }
 
-function Convert-ImageToCs2AvatarPng([string]$SourceImagePath, [string]$DestPngPath) {
+function Convert-ImageToCs2AvatarPng([string]$SourceImagePath, [string]$DestPngPath, [string]$BgMode = '') {
     if (-not (Test-Path -LiteralPath $SourceImagePath -PathType Leaf)) {
         throw "找不到选择的图片文件：$SourceImagePath"
     }
+    $effMode = if (-not [string]::IsNullOrWhiteSpace($BgMode)) {
+        $BgMode.Trim().ToLowerInvariant()
+    } elseif ($script:Settings -and $script:Settings.PSObject.Properties['avatarBgMode'] -and -not [string]::IsNullOrWhiteSpace([string]$script:Settings.avatarBgMode)) {
+        ([string]$script:Settings.avatarBgMode).Trim().ToLowerInvariant()
+    } else { 'auto' }
+    if ($effMode -notin @('auto', 'dark_invert', 'black', 'soft_white', 'white', 'gray')) { $effMode = 'auto' }
+
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $DestPngPath) | Out-Null
     $bmp = $null
     try {
@@ -1523,52 +1730,17 @@ function Convert-ImageToCs2AvatarPng([string]$SourceImagePath, [string]$DestPngP
     try {
         $w = [int]$bmp.Width; $h = [int]$bmp.Height
         if ($w -le 0 -or $h -le 0) { throw '图片尺寸无效。' }
-        $hasAlpha = $false
-        if ([Drawing.Image]::IsAlphaPixelFormat($bmp.PixelFormat)) {
-            for ($gx = 0; $gx -lt 8 -and -not $hasAlpha; $gx++) {
-                for ($gy = 0; $gy -lt 8; $gy++) {
-                    $sx = [math]::Min($w - 1, [int](($gx + 0.5) * $w / 8.0))
-                    $sy = [math]::Min($h - 1, [int](($gy + 0.5) * $h / 8.0))
-                    if ($bmp.GetPixel($sx, $sy).A -lt 250) { $hasAlpha = $true; break }
-                }
-            }
-        }
+        $hasAlpha = [CSGO2CS2App.AvatarCompositor]::HasAlpha($bmp)
         $rawBytes = [IO.File]::ReadAllBytes($SourceImagePath)
         if ((-not $hasAlpha) -and ($w -eq $h) -and $rawBytes.Length -gt 8 -and $rawBytes.Length -le 16384 -and
             $rawBytes[0] -eq 0x89 -and $rawBytes[1] -eq 0x50 -and $rawBytes[2] -eq 0x4E -and $rawBytes[3] -eq 0x47) {
             [IO.File]::WriteAllBytes($DestPngPath, $rawBytes)
             return $DestPngPath
         }
-        foreach ($canvasSz in @(64, 48, 36, 32)) {
-            $outBmp = New-Object Drawing.Bitmap($canvasSz, $canvasSz, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
-            $g = [Drawing.Graphics]::FromImage($outBmp)
-            try {
-                $g.Clear([Drawing.Color]::Black)
-                $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-                $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::HighQuality
-                $g.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-                if ($hasAlpha) {
-                    $maxInner = [int][math]::Round($canvasSz * 0.84)
-                    $scale = [math]::Min($maxInner / [double]$w, $maxInner / [double]$h)
-                    $dw = [math]::Max(1, [int][math]::Round($w * $scale))
-                    $dh = [math]::Max(1, [int][math]::Round($h * $scale))
-                    $dx = [int](($canvasSz - $dw) / 2); $dy = [int](($canvasSz - $dh) / 2)
-                    $g.DrawImage($bmp, (New-Object Drawing.Rectangle($dx, $dy, $dw, $dh)), (New-Object Drawing.Rectangle(0, 0, $w, $h)), [Drawing.GraphicsUnit]::Pixel)
-                } else {
-                    $side = [math]::Min($w, $h)
-                    $sx = [int](($w - $side) / 2); $sy = [int](($h - $side) / 2)
-                    $g.DrawImage($bmp, (New-Object Drawing.Rectangle(0, 0, $canvasSz, $canvasSz)), (New-Object Drawing.Rectangle($sx, $sy, $side, $side)), [Drawing.GraphicsUnit]::Pixel)
-                }
-            } finally { $g.Dispose() }
-            $ms = New-Object IO.MemoryStream
-            try {
-                $outBmp.Save($ms, [Drawing.Imaging.ImageFormat]::Png)
-                $pngBytes = $ms.ToArray()
-                if ($pngBytes.Length -gt 8 -and $pngBytes.Length -le 16384) {
-                    [IO.File]::WriteAllBytes($DestPngPath, $pngBytes)
-                    return $DestPngPath
-                }
-            } finally { $ms.Dispose(); $outBmp.Dispose() }
+        $pngBytes = [CSGO2CS2App.AvatarCompositor]::BuildAvatarPngBytes($bmp, $effMode)
+        if ($null -ne $pngBytes -and $pngBytes.Length -gt 8 -and $pngBytes.Length -le 16384) {
+            [IO.File]::WriteAllBytes($DestPngPath, $pngBytes)
+            return $DestPngPath
         }
         throw "无法将图片压缩至 <= 16 KiB PNG：$SourceImagePath"
     } finally { $bmp.Dispose() }
@@ -1585,15 +1757,15 @@ function Show-AvatarManagerDialog([Windows.Forms.IWin32Window]$Owner = $null, [s
     $dlg.Text = if ($script:Lang -eq 'en') { 'Avatar Manager' } else { '历史头像快捷管理' }
     if ($null -ne $script:AppIcon) { $dlg.Icon = $script:AppIcon }
     $dlg.StartPosition = [Windows.Forms.FormStartPosition]::CenterParent
-    $dlg.ClientSize = New-Object Drawing.Size((Dpx 720), (Dpx 548))
-    $dlg.MinimumSize = New-Object Drawing.Size((Dpx 620), (Dpx 470))
+    $dlg.ClientSize = New-Object Drawing.Size((Dpx 720), (Dpx 584))
+    $dlg.MinimumSize = New-Object Drawing.Size((Dpx 620), (Dpx 506))
     $dlg.MinimizeBox = $false; $dlg.MaximizeBox = $false; $dlg.ShowInTaskbar = $false
     $dlg.BackColor = $script:Theme.Background; $dlg.ForeColor = $script:Theme.Text
 
     $hintTxt = if ($script:Lang -eq 'en') {
-        'Applies only to the current demo; supports drag & drop PNG/JPG/BMP onto any player row (transparent logos padded black):'
+        'Applies only to the current demo; drag & drop PNG/JPG/BMP onto any row (auto-contrasts & trims transparent logos):'
     } else {
-        '仅对当前 DEM 生效；支持将 PNG/JPG/BMP 直接拖入列表行替换（透明队标自动纯黑垫底）：'
+        '仅对当前 DEM 生效；支持将 PNG/JPG/BMP 直接拖入列表行替换（透明队标自动按明暗配色并裁边）：'
     }
     $lblHint = New-Label $dlg $hintTxt (Dpx 18) (Dpx 12) (Dpx 684) (Dpx 20) -FontSize 8.75 -Color $script:Theme.Muted
     $lblHint.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
@@ -1614,6 +1786,46 @@ function Show-AvatarManagerDialog([Windows.Forms.IWin32Window]$Owner = $null, [s
     $btnLibAdd = New-Button $libBar $(if ($script:Lang -eq 'en') { 'Add Logo…' } else { '导入到库…' }) (Dpx 566) (Dpx 5) (Dpx 106) (Dpx 28)
     foreach ($lb in @($btnLibCt, $btnLibT, $btnLibAdd)) { $lb.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right }
 
+    $bgBar = New-Panel $dlg (Dpx 18) (Dpx 82) (Dpx 684) (Dpx 34)
+    $bgBar.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
+    [void](New-Label $bgBar $(if ($script:Lang -eq 'en') { 'Transparent BG:' } else { '透明底色：' }) (Dpx 10) (Dpx 7) (Dpx 96) (Dpx 20) -FontSize 8.75 -Color $script:Theme.Muted)
+    $cmbAvBg = New-Object CSGO2CS2App.ModernComboBox
+    $cmbAvBg.Location = New-Object Drawing.Point((Dpx 110), (Dpx 3))
+    $cmbAvBg.Size = New-Object Drawing.Size((Dpx 562), (Dpx 28))
+    $cmbAvBg.Font = New-Object Drawing.Font('Microsoft YaHei UI', 9)
+    $cmbAvBg.BackColor = $script:Theme.Input; $cmbAvBg.ForeColor = $script:Theme.Text
+    $cmbAvBg.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
+    $avBgKeys = @('auto', 'dark_invert', 'black', 'soft_white', 'gray')
+    $avBgLabels = if ($script:Lang -eq 'en') {
+        @(
+            'Auto Contrast (Dark Logo -> Soft White / Light -> Black / Mixed -> Gray)',
+            'Unified Dark Style (Invert Monochrome Dark Logo -> White on Black)',
+            'Pure Black (#000000)',
+            'Soft White (#F4F6F9)',
+            'Neutral Gray (#6E7480)'
+        )
+    } else {
+        @(
+            '自动对比度（黑标浅白底 / 白标黑底 / 双色灰底）',
+            '统一暗黑风（纯黑单色标自动转白 + 黑底）',
+            '纯黑底 (#000000)',
+            '柔和白底 (#F4F6F9)',
+            '中灰底 (#6E7480)'
+        )
+    }
+    foreach ($lbl in $avBgLabels) { [void]$cmbAvBg.Items.Add($lbl) }
+    $curBgMode = if ($script:Settings.PSObject.Properties['avatarBgMode']) { [string]$script:Settings.avatarBgMode } else { 'auto' }
+    $curBgIdx = [array]::IndexOf($avBgKeys, $curBgMode)
+    if ($curBgIdx -lt 0) { $curBgIdx = if ($curBgMode -eq 'white') { 3 } else { 0 } }
+    $cmbAvBg.SelectedIndex = $curBgIdx
+    $cmbAvBg.Add_SelectedIndexChanged({
+        if ($cmbAvBg.SelectedIndex -ge 0 -and $cmbAvBg.SelectedIndex -lt $avBgKeys.Count) {
+            $script:Settings.avatarBgMode = $avBgKeys[$cmbAvBg.SelectedIndex]
+            Save-AppSettings
+        }
+    })
+    $bgBar.Controls.Add($cmbAvBg)
+
     $libLogoPaths = New-Object System.Collections.Generic.List[string]
     $refreshLogoLib = {
         param([string]$SelName = '')
@@ -1633,7 +1845,7 @@ function Show-AvatarManagerDialog([Windows.Forms.IWin32Window]$Owner = $null, [s
     }
     & $refreshLogoLib
 
-    $gridCard = New-Panel $dlg (Dpx 18) (Dpx 84) (Dpx 684) (Dpx 400)
+    $gridCard = New-Panel $dlg (Dpx 18) (Dpx 124) (Dpx 684) (Dpx 400)
     $gridCard.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
     $gridAv = New-Object Windows.Forms.DataGridView
     $gridAv.Dock = 'Fill'; $gridAv.ReadOnly = $true; $gridAv.AllowUserToAddRows = $false; $gridAv.AllowUserToDeleteRows = $false
@@ -1702,12 +1914,12 @@ function Show-AvatarManagerDialog([Windows.Forms.IWin32Window]$Owner = $null, [s
     }
     & $refreshRows
 
-    $btnImport = New-Button $dlg $(if ($script:Lang -eq 'en') { 'Import Selected…' } else { '导入选中头像…' }) (Dpx 18)  (Dpx 498) (Dpx 132) (Dpx 32)
-    $btnCt     = New-Button $dlg $(if ($script:Lang -eq 'en') { 'Set CT Team…' } else { '批量套用 CT…' })     (Dpx 158) (Dpx 498) (Dpx 118) (Dpx 32)
-    $btnT      = New-Button $dlg $(if ($script:Lang -eq 'en') { 'Set T Team…' } else { '批量套用 T…' })       (Dpx 284) (Dpx 498) (Dpx 114) (Dpx 32)
-    $btnClr    = New-Button $dlg $(if ($script:Lang -eq 'en') { 'Clear' } else { '清除选中' })               (Dpx 408) (Dpx 498) (Dpx 86)  (Dpx 32)
-    $btnDir    = New-Button $dlg $(if ($script:Lang -eq 'en') { 'Open Dir' } else { '打开目录' })            (Dpx 502) (Dpx 498) (Dpx 84)  (Dpx 32)
-    $btnClose  = New-Button $dlg $(if ($script:Lang -eq 'en') { 'Done' } else { '完成' })                   (Dpx 618) (Dpx 498) (Dpx 84)  (Dpx 32) $true
+    $btnImport = New-Button $dlg $(if ($script:Lang -eq 'en') { 'Import Selected…' } else { '导入选中头像…' }) (Dpx 18)  (Dpx 534) (Dpx 132) (Dpx 32)
+    $btnCt     = New-Button $dlg $(if ($script:Lang -eq 'en') { 'Set CT Team…' } else { '批量套用 CT…' })     (Dpx 158) (Dpx 534) (Dpx 118) (Dpx 32)
+    $btnT      = New-Button $dlg $(if ($script:Lang -eq 'en') { 'Set T Team…' } else { '批量套用 T…' })       (Dpx 284) (Dpx 534) (Dpx 114) (Dpx 32)
+    $btnClr    = New-Button $dlg $(if ($script:Lang -eq 'en') { 'Clear' } else { '清除选中' })               (Dpx 408) (Dpx 534) (Dpx 86)  (Dpx 32)
+    $btnDir    = New-Button $dlg $(if ($script:Lang -eq 'en') { 'Open Dir' } else { '打开目录' })            (Dpx 502) (Dpx 534) (Dpx 84)  (Dpx 32)
+    $btnClose  = New-Button $dlg $(if ($script:Lang -eq 'en') { 'Done' } else { '完成' })                   (Dpx 618) (Dpx 534) (Dpx 84)  (Dpx 32) $true
     foreach ($b in @($btnImport, $btnCt, $btnT, $btnClr, $btnDir)) { $b.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left }
     $btnClose.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Right
     $btnClose.DialogResult = [Windows.Forms.DialogResult]::OK
@@ -2195,6 +2407,7 @@ function Load-AppSettings {
     $defClipOnly = $false
     $defClipPre = 8
     $defClipPost = 4
+    $defAvatarBg = 'auto'
     if (Test-Path -LiteralPath $script:SettingsPath -PathType Leaf) {
         try {
             $raw = [IO.File]::ReadAllText($script:SettingsPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
@@ -2208,6 +2421,7 @@ function Load-AppSettings {
                 if ($raw.PSObject.Properties['clipOnly']) { $defClipOnly = [bool]$raw.clipOnly }
                 if ($raw.PSObject.Properties['clipPreSec']) { $defClipPre = [Math]::Max(1, [Math]::Min(60, [int]$raw.clipPreSec)) }
                 if ($raw.PSObject.Properties['clipPostSec']) { $defClipPost = [Math]::Max(1, [Math]::Min(30, [int]$raw.clipPostSec)) }
+                if ($raw.PSObject.Properties['avatarBgMode'] -and ([string]$raw.avatarBgMode -in @('auto', 'dark_invert', 'black', 'soft_white', 'white', 'gray'))) { $defAvatarBg = [string]$raw.avatarBgMode }
             }
         } catch {}
     }
@@ -2221,6 +2435,7 @@ function Load-AppSettings {
         clipOnly           = $defClipOnly
         clipPreSec         = $defClipPre
         clipPostSec        = $defClipPost
+        avatarBgMode       = $defAvatarBg
     }
     $foundExe = Find-Cs2ExePath
     if (-not [string]::IsNullOrWhiteSpace($foundExe)) { $script:Settings.cs2ExePath = $foundExe }
@@ -2248,6 +2463,7 @@ function Save-AppSettings {
             clipOnly           = $cOnly
             clipPreSec         = $cPre
             clipPostSec        = $cPost
+            avatarBgMode       = [string]$script:Settings.avatarBgMode
         }
         [IO.File]::WriteAllText($script:SettingsPath, ($obj | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
     } catch {}
@@ -3833,7 +4049,7 @@ if ($ValidateUi) {
             [CSGO2CS2App.WindowGlass]::Apply($form.Handle, ($script:ThemeMode -eq 'dark'))
             # 0. Verify Icon, Version Title, JS Bundles, Live Theme & Bilingual Toggles
             if ($null -eq $form.Icon) { throw 'Custom application icon failed to load.' }
-            if ($form.Text -notmatch '1\.1\.0') { throw "Window title missing version: $($form.Text)" }
+            if ($form.Text -notmatch '1\.1\.1') { throw "Window title missing version: $($form.Text)" }
             $bParse = Resolve-JsScript 'parse-csgo-demo'
             $bExp   = Resolve-JsScript 'export-csgo-to-dtr'
             if (-not (Test-Path -LiteralPath $bParse) -or -not (Test-Path -LiteralPath $bExp)) { throw 'Resolved JS scripts missing.' }
@@ -3873,7 +4089,7 @@ if ($ValidateUi) {
             $rWs = Show-Cs2MissingMapWarningDialog $mCtxDust $form { param($d,$h,$b,$bW,$bO,$bC) $bW.PerformClick() }
             if ($rWs.action -ne 'workshop') { throw 'Show-Cs2MissingMapWarningDialog workshop click failed.' }
 
-            # 4. Verify Pure .NET GDI+ Avatar Pipeline
+            # 4. Verify Pure .NET GDI+ Avatar Pipeline (bright, dark->soft_white, dark_invert, split->gray)
             $tmpSrc = Join-Path ([IO.Path]::GetTempPath()) ('cs2av_val_src_' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.png')
             $tmpDst = Join-Path ([IO.Path]::GetTempPath()) ('cs2av_val_dst_' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.png')
             try {
@@ -3881,9 +4097,50 @@ if ($ValidateUi) {
                 $g = [Drawing.Graphics]::FromImage($bmp)
                 try { $g.Clear([Drawing.Color]::Transparent); $br = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(255, 255, 200, 0)); try { $g.FillRectangle($br, 24, 24, 80, 80) } finally { $br.Dispose() } } finally { $g.Dispose() }
                 $bmp.Save($tmpSrc, [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
-                [void](Convert-ImageToCs2AvatarPng $tmpSrc $tmpDst)
+                [void](Convert-ImageToCs2AvatarPng $tmpSrc $tmpDst 'auto')
                 $info = Get-Item -LiteralPath $tmpDst
                 if ($info.Length -le 8 -or $info.Length -gt 16384) { throw "Avatar PNG size invalid: $($info.Length)" }
+                $bY = New-Object Drawing.Bitmap($tmpDst)
+                try {
+                    $cY = $bY.GetPixel(0, 0)
+                    if ($cY.R -gt 5 -or $cY.G -gt 5 -or $cY.B -gt 5) { throw "Expected black corner for yellow logo, got RGB=$($cY.R),$($cY.G),$($cY.B)" }
+                } finally { $bY.Dispose() }
+
+                $blk = New-Object Drawing.Bitmap(128, 128, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+                $gB = [Drawing.Graphics]::FromImage($blk)
+                try { $gB.Clear([Drawing.Color]::Transparent); $brB = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(255, 12, 12, 12)); try { $gB.FillRectangle($brB, 24, 24, 80, 80) } finally { $brB.Dispose() } } finally { $gB.Dispose() }
+                $blk.Save($tmpSrc, [Drawing.Imaging.ImageFormat]::Png); $blk.Dispose()
+
+                [void](Convert-ImageToCs2AvatarPng $tmpSrc $tmpDst 'auto')
+                $bA = New-Object Drawing.Bitmap($tmpDst)
+                try {
+                    $cA = $bA.GetPixel(0, 0); $mA = $bA.GetPixel(32, 32)
+                    if ($cA.R -lt 235 -or $cA.G -lt 238 -or $cA.B -lt 240 -or $mA.R -gt 40) { throw "Dark logo auto soft_white check failed." }
+                } finally { $bA.Dispose() }
+
+                [void](Convert-ImageToCs2AvatarPng $tmpSrc $tmpDst 'dark_invert')
+                $bI = New-Object Drawing.Bitmap($tmpDst)
+                try {
+                    $cI = $bI.GetPixel(0, 0); $mI = $bI.GetPixel(32, 32)
+                    if ($cI.R -gt 5 -or $mI.R -lt 220) { throw "Dark logo dark_invert check failed." }
+                } finally { $bI.Dispose() }
+
+                $sp = New-Object Drawing.Bitmap(128, 128, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+                $gS = [Drawing.Graphics]::FromImage($sp)
+                try {
+                    $gS.Clear([Drawing.Color]::Transparent)
+                    $br1 = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(255, 10, 10, 10))
+                    $br2 = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(255, 245, 245, 245))
+                    try { $gS.FillRectangle($br1, 24, 24, 40, 80); $gS.FillRectangle($br2, 64, 24, 40, 80) } finally { $br1.Dispose(); $br2.Dispose() }
+                } finally { $gS.Dispose() }
+                $sp.Save($tmpSrc, [Drawing.Imaging.ImageFormat]::Png); $sp.Dispose()
+
+                [void](Convert-ImageToCs2AvatarPng $tmpSrc $tmpDst 'auto')
+                $bSp = New-Object Drawing.Bitmap($tmpDst)
+                try {
+                    $cSp = $bSp.GetPixel(0, 0)
+                    if ($cSp.R -lt 90 -or $cSp.R -gt 135 -or $cSp.B -lt 105) { throw "Split black+white gray check failed." }
+                } finally { $bSp.Dispose() }
             } finally { Remove-Item -LiteralPath $tmpSrc, $tmpDst -Force -ErrorAction SilentlyContinue }
 
             # 5. Verify Custom RoundChecklistBox, Highlight Badges, Clip Calc, Queue Workflow, Dialogs & Streaming

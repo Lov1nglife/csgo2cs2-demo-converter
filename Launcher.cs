@@ -10,8 +10,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("CSGO2CS2 Demo Converter")]
 [assembly: AssemblyProduct("CSGO2CS2 Demo Converter")]
 [assembly: AssemblyDescription("Standalone CS:GO (Source 1) to CS2 .dem converter")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
 
 internal static class Launcher
 {

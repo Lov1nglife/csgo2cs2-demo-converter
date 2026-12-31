@@ -11,7 +11,7 @@
 
 ---
 
-## 核心功能（v1.1.0）
+## 核心功能（v1.1.1）
 
 - **开箱即用独立包（免 `npm install`）**：Release 已通过 `esbuild` 将解析与导出脚本预打包至 `dist/*.bundle.js`，内置多分辨率图标，解压后双击 `CSGO2CS2.exe` 或 `Start.bat` 即可启动（本地只需 Node.js 与 CS2）；支持直接把 `.dem` 拖到 `CSGO2CS2.exe` / `Start.bat` 上自动载入。
 - **载入与解析 CS:GO Demo**：支持拖拽 `.dem` 与**最近载入历史记录下拉**，自动识别地图、推定年份（`networkProtocol`）、回合时间轴、选手与击杀明细（含盲狙 / 空中 / 穿烟 / 全白 / 闪光助攻）。
@@ -23,16 +23,16 @@
 - **工具箱（工坊老图库 / 命名模板 / 缓存清理）**：
   - 内置 **源时代老地图目录浏览器**（覆盖 2013–2023 Dust2 / Cache / Inferno / Cobblestone / Nuke / Train / Mirage 等），本地缺图时直接警报并可一键直达 Steam 创意工坊，或一键切换本地 CS2 官方图。
   - 自定义输出文件名模板（支持 `{demo}`、`{player}`、`{map}`、`{round}`、`{kills}`、`{clip}` 占位符）及地面高度缓存 / 临时目录清理。
-- **历史头像管理（缩略图 + 拖拽替换）**：纯 `.NET GDI+` 渲染 `32×32` 缩略图预览列，支持将本地图片直接拖拽到选手行替换、内置战队队标库一键批量套用 CT / T，自动纯黑垫底并压缩至 `<= 16 KiB`。
+- **历史头像管理（自适应对比度 + 缩略图 + 拖拽替换）**：纯 `.NET GDI+` 渲染 `32×32` 缩略图预览列，支持将本地图片直接拖拽到选手行替换、内置战队队标库一键批量套用 CT / T；支持 **透明边界自动裁切** 与 **透明底色自适应切换**（默认自动对比度：黑标自动浅白底 `#F4F6F9`、白/亮标纯黑底、黑白双色中灰底，亦可选统一暗黑风反白或手动固定底色），并自动压缩至 `<= 16 KiB`。
 - **在线插件管理与双语切换**：支持 **中 / 英文实时切换（`ZH / EN`）**；插件管理器可一键安装或在线检查更新 Metamod / CounterStrikeSharp / DemoTracer 与重编译 `CsgoHighlightDirector`；启动时自动巡检 `gameinfo.gi` 残留并提示一键恢复 VAC 安全状态。
-- **高还原跨引擎重构导出**：自动补全早期 Demo（如 2014–2016）连续下蹲（`m_vecViewOffset[2]`）、击杀特殊标识、GOTV 丢包平滑插值、地面高度采样重烘焙（Ground Z Probe + Cache）以及 VAC 安全 `gameinfo.gi` 自动还原。
+- **高还原跨引擎重构导出**：自动补全早期 Demo（如 2014–2016）连续下蹲（`m_vecViewOffset[2]`）、击杀特殊标识、GOTV 丢包平滑插值、地面高度采样重烘焙（优先横向避墙探针 + 首尾端点离群过滤，防止窗台/箱边误采高台）以及 VAC 安全 `gameinfo.gi` 自动还原。
 
 ---
 
 ## 快速开始
 
 ### 方式一：直接下载 Release（推荐，免 `npm install`）
-1. 前往 [Releases](https://github.com/Lov1nglife/csgo2cs2-demo-converter/releases) 下载最新版 `CSGO2CS2-Demo-Converter-v1.1.0-win64.zip` 并解压。
+1. 前往 [Releases](https://github.com/Lov1nglife/csgo2cs2-demo-converter/releases) 下载最新版 `CSGO2CS2-Demo-Converter-v1.1.1-win64.zip` 并解压。
 2. 确保本机已安装 [Node.js LTS](https://nodejs.org/) 与 **Counter-Strike 2**。
 3. 双击运行 **`CSGO2CS2.exe`** 或 **`Start.bat`**（也可以直接把 `.dem` 文件拖到 `CSGO2CS2.exe` / `Start.bat` 图标上快速载入）。
 
@@ -72,10 +72,12 @@ npm run build:js       # 生成 dist/*.bundle.js
 
 ## English Summary
 
-**CS:GO → CS2 Demo Converter (v1.1.0)** is a standalone Windows GUI + CLI pipeline to convert **CS:GO (Source 1)** demo rounds and highlight clips into playable **CS2 (Source 2)** `.dem` files.
+**CS:GO → CS2 Demo Converter (v1.1.1)** is a standalone Windows GUI + CLI pipeline to convert **CS:GO (Source 1)** demo rounds and highlight clips into playable **CS2 (Source 2)** `.dem` files.
 
 - **Important when watching converted demos in CS2**: Always run **`cl_demo_predict 0`** in the CS2 console before `playdemo` to disable client-side TrueView prediction (converted CSTV bot-replay demos do not carry client `UserCmd` streams; leaving `cl_demo_predict 1` enabled causes flickering and broken first-person view/animations). Or simply click **"Play in CS2 Now"** after export.
-- **What's New in v1.1.0**:
+- **What's New in v1.1.1 / v1.1.0**:
+  - **Adaptive Team Logo Avatars**: Auto-trims transparent borders and chooses background contrast automatically (dark/black logos -> soft white `#F4F6F9`, light/vibrant logos -> black `#000000`, split black+white logos -> gray `#6E7480`, plus optional dark-style inversion and manual color selector).
+  - **Universal Wall-Adjacent Ground Probe Fix**: Reorders CS2 ground probe passes to try XY wall-nudges before vertical drops and filters endpoint outliers in `computeBakedZAndVz` (fixes ledge/sill snagging such as Mirage Sniper's Nest window).
   - Pre-bundled `dist/*.bundle.js` via `esbuild` — Release zip runs without `npm install`, plus `.dem` drag-onto-EXE CLI auto-load.
   - One-click safe CS2 playback (`+cl_demo_predict 0 +playdemo`), live `ZH / EN` language switch, and startup `gameinfo.gi` VAC-residual guard.
   - Highlight **Clip Trim** (`--clip-start-tick` / `--clip-end-tick`) preserving active pre-window smokes, bomb state, and silent pre-dead bot cleanup.

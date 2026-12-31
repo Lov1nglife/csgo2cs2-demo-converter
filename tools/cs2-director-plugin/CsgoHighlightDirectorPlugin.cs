@@ -3513,10 +3513,10 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
             if (MathF.Abs(pos.Z - slot.StartZ) > 0.05f)
                 session.AnyBotMovedVertically = true;
 
-            // Stuck at StartZ: retry pass 0..6 (includes +/-8u XY wall-nudge passes 3..6)
+            // Stuck at StartZ: retry pass 0..10 (XY wall-nudges 2..9 before moderate vertical retry 10)
             if (!slot.RefinedOnRamp && elapsed >= 2 && MathF.Abs(pos.Z - slot.StartZ) < 0.05f)
             {
-                if (slot.Pass < 6)
+                if (slot.Pass < 10)
                 {
                     slot.Pass++;
                     LaunchProbeSlot(pawn, slot, q, slot.Pass);
@@ -3535,8 +3535,8 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
                 continue;
             }
 
-            var minZBound = slot.Pass >= 3 ? (q.RefZ - 24.0f) : (q.RefZ - 48.0f);
-            var maxZBound = slot.Pass >= 3 ? (q.RefZ + 24.0f) : (q.RefZ + 40.0f);
+            var minZBound = slot.Pass <= 1 ? (q.RefZ - 48.0f) : (q.RefZ - 24.0f);
+            var maxZBound = slot.Pass <= 1 ? (q.RefZ + 16.0f) : (slot.Pass <= 9 ? (q.RefZ + 12.0f) : (q.RefZ + 22.0f));
 
             // Accept on-ground landing immediately (without waiting for vel.Z == 0 on ramps)
             if (onGround && pos.Z < slot.StartZ - 0.05f)
@@ -3544,9 +3544,19 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
                 if (xyDrift <= 2.5f || (slot.RefinedOnRamp && xyDrift <= 6.0f))
                 {
                     if (pos.Z >= minZBound && pos.Z <= maxZBound)
+                    {
                         RecordProbeHit(session, q, pos.Z, xyDrift, slot.Pass);
+                    }
+                    else if (slot.Pass < 10)
+                    {
+                        slot.Pass++;
+                        LaunchProbeSlot(pawn, slot, q, slot.Pass);
+                        continue;
+                    }
                     else
+                    {
                         RecordProbeFallback(session, q, xyDrift, slot.Pass);
+                    }
                     slot.ActiveQuery = null;
                     continue;
                 }
@@ -3580,9 +3590,19 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
             {
                 var valid = xyDrift <= 8.0f && pos.Z >= minZBound && pos.Z <= maxZBound;
                 if (valid)
+                {
                     RecordProbeHit(session, q, pos.Z, xyDrift, slot.Pass);
+                }
+                else if (slot.Pass < 10)
+                {
+                    slot.Pass++;
+                    LaunchProbeSlot(pawn, slot, q, slot.Pass);
+                    continue;
+                }
                 else
+                {
                     RecordProbeFallback(session, q, xyDrift, slot.Pass);
+                }
                 slot.ActiveQuery = null;
                 continue;
             }
@@ -3734,23 +3754,28 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
     {
         var (targetX, targetY) = pass switch
         {
-            3 => (q.X + 8.0f, q.Y),
-            4 => (q.X - 8.0f, q.Y),
-            5 => (q.X, q.Y + 8.0f),
-            6 => (q.X, q.Y - 8.0f),
+            2 => (q.X + 4.0f, q.Y),
+            3 => (q.X - 4.0f, q.Y),
+            4 => (q.X, q.Y + 4.0f),
+            5 => (q.X, q.Y - 4.0f),
+            6 => (q.X + 8.0f, q.Y),
+            7 => (q.X - 8.0f, q.Y),
+            8 => (q.X, q.Y + 8.0f),
+            9 => (q.X, q.Y - 8.0f),
             _ => (q.X, q.Y)
         };
         var startZ = pass switch
         {
             0 => q.Crouched ? (q.RefZ + 10.0f) : (q.RefZ + 16.0f),
-            1 => q.RefZ + 40.0f,
-            2 => q.RefZ + 4.0f,
-            _ => q.RefZ + 16.0f
+            1 => q.RefZ + 4.0f,
+            <= 5 => q.RefZ + 12.0f,
+            <= 9 => q.RefZ + 14.0f,
+            _ => q.RefZ + 26.0f
         };
         var dropVelZ = pass switch
         {
-            1 => -960.0f,
-            2 => -480.0f,
+            1 => -480.0f,
+            10 => -800.0f,
             _ => -640.0f
         };
 

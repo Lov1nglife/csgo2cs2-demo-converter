@@ -530,12 +530,23 @@ function loadGroundCache(cachePath, mapName, vpkSig) {
     if (vpkSig && String(parsed.vpkSig || "") !== vpkSig) {
       return empty;
     }
+    const cleanEntries = {};
+    for (const [k, v] of Object.entries(parsed.entries)) {
+      if (v && v.hit === true && Number(v.pass) === 1 && Number.isFinite(v.z)) {
+        const parts = k.split("_");
+        const refZ = parts.length >= 3 ? Number(parts[2]) : NaN;
+        if (Number.isFinite(refZ) && (v.z - refZ) > 12.0) {
+          continue;
+        }
+      }
+      cleanEntries[k] = v;
+    }
     return {
       version: GROUND_CACHE_VERSION,
       map: mapName,
       vpkSig: vpkSig || String(parsed.vpkSig || ""),
       updatedAt: String(parsed.updatedAt || ""),
-      entries: parsed.entries
+      entries: cleanEntries
     };
   } catch {
     return empty;
@@ -682,7 +693,9 @@ function computeBakedZAndVz(trackMeta, groundCacheEntries, groundZLift, crouchZL
         entry &&
         entry.hit === true &&
         Number.isFinite(entry.z) &&
-        Math.abs(entry.z - kf.csgoZ) <= 36.0 &&
+        (entry.z - kf.csgoZ) >= -36.0 &&
+        (entry.z - kf.csgoZ) <= 24.0 &&
+        !(Number(entry.pass) === 1 && (entry.z - kf.csgoZ) > 12.0) &&
         (entry.xyDrift === undefined || entry.xyDrift === null || entry.xyDrift <= 8.0)
       ) {
         rawValid.push({
@@ -706,13 +719,39 @@ function computeBakedZAndVz(trackMeta, groundCacheEntries, groundZLift, crouchZL
             ? (cumXyDist[curr.snapIdx] - cumXyDist[prev.snapIdx]) / distSpan
             : (curr.snapIdx - prev.snapIdx) / Math.max(1, next.snapIdx - prev.snapIdx);
           const expected = prev.rawDelta + frac * (next.rawDelta - prev.rawDelta);
-          if (Math.abs(curr.rawDelta - expected) > 18.0) {
+          if (Math.abs(curr.rawDelta - expected) > 14.0) {
             dropped.add(k);
           }
         }
       }
       if (dropped.size > 0) {
         validKfs = rawValid.filter((_, idx) => !dropped.has(idx));
+      }
+    }
+
+    // Reject contaminated tail/head endpoints (e.g., wall-adjacent ledge hit right before jump)
+    while (validKfs.length >= 2) {
+      const last = validKfs[validKfs.length - 1];
+      const prev = validKfs[validKfs.length - 2];
+      const dist = cumXyDist[last.snapIdx] - cumXyDist[prev.snapIdx];
+      const csgoStep = Math.abs(last.csgoZ - prev.csgoZ);
+      const deltaJump = Math.abs(last.rawDelta - prev.rawDelta);
+      if (dist <= 48 && ((csgoStep <= 1.0 && deltaJump > 10.0) || deltaJump > 16.0)) {
+        validKfs.pop();
+      } else {
+        break;
+      }
+    }
+    while (validKfs.length >= 2) {
+      const first = validKfs[0];
+      const next = validKfs[1];
+      const dist = cumXyDist[next.snapIdx] - cumXyDist[first.snapIdx];
+      const csgoStep = Math.abs(next.csgoZ - first.csgoZ);
+      const deltaJump = Math.abs(first.rawDelta - next.rawDelta);
+      if (dist <= 48 && ((csgoStep <= 1.0 && deltaJump > 10.0) || deltaJump > 16.0)) {
+        validKfs.shift();
+      } else {
+        break;
       }
     }
 

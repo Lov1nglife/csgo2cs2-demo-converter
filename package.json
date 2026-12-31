@@ -1,6 +1,6 @@
 {
   "name": "csgo2cs2-demo-converter",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Standalone Windows tool to convert CS:GO (Source 1) demo rounds into playable CS2 .dem files.",
   "license": "MIT",
   "scripts": {
