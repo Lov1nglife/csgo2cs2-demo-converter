@@ -1,0 +1,127 @@
+name: Release CSGO2CS2 Demo Converter
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install build dependencies and bundle JS
+        shell: pwsh
+        run: |
+          if (Test-Path 'package-lock.json') {
+            npm ci
+          } else {
+            npm install --no-audit --no-fund
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build CSGO2CS2.exe launcher
+        shell: powershell
+        run: |
+          & .\build-launcher.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run headless UI validation
+        shell: powershell
+        run: |
+          $p = Start-Process -FilePath (Join-Path (Get-Location) 'CSGO2CS2.exe') -ArgumentList '--validate-ui' -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) {
+            throw "CSGO2CS2.exe --validate-ui failed with exit code $($p.ExitCode)"
+          }
+
+      - name: Stage release zip (zero node_modules)
+        id: stage
+        shell: powershell
+        run: |
+          $pkg = Get-Content 'package.json' -Raw | ConvertFrom-Json
+          $ver = [string]$pkg.version
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v$ver" }
+          $zipName = "CSGO2CS2-Demo-Converter-$tag-win64.zip"
+          $stageRoot = Join-Path $env:RUNNER_TEMP 'release-stage'
+          $stageDir = Join-Path $stageRoot 'csgo2cs2-demo-converter'
+          if (Test-Path $stageRoot) { Remove-Item $stageRoot -Recurse -Force }
+          New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+
+          $copyItems = @(
+            'CSGO2CS2.exe',
+            'CSGO2CS2.ps1',
+            'Launcher.cs',
+            'Start.bat',
+            'build-launcher.ps1',
+            'package.json',
+            'README.md',
+            'LICENSE',
+            '.gitignore'
+          )
+          foreach ($item in $copyItems) {
+            if (Test-Path $item) {
+              Copy-Item $item -Destination (Join-Path $stageDir $item) -Force
+            }
+          }
+
+          New-Item -ItemType Directory -Path (Join-Path $stageDir 'assets') -Force | Out-Null
+          Copy-Item 'assets\csgo2cs2.ico' -Destination (Join-Path $stageDir 'assets\csgo2cs2.ico') -Force
+
+          New-Item -ItemType Directory -Path (Join-Path $stageDir 'src') -Force | Out-Null
+          Copy-Item 'src\*.js' -Destination (Join-Path $stageDir 'src') -Force
+
+          New-Item -ItemType Directory -Path (Join-Path $stageDir 'dist') -Force | Out-Null
+          Copy-Item 'dist\parse-csgo-demo.bundle.js' -Destination (Join-Path $stageDir 'dist\parse-csgo-demo.bundle.js') -Force
+          Copy-Item 'dist\export-csgo-to-dtr.bundle.js' -Destination (Join-Path $stageDir 'dist\export-csgo-to-dtr.bundle.js') -Force
+
+          New-Item -ItemType Directory -Path (Join-Path $stageDir 'tools') -Force | Out-Null
+          Copy-Item 'tools\cs2-replay-env.ps1' -Destination (Join-Path $stageDir 'tools\cs2-replay-env.ps1') -Force
+          if (Test-Path 'tools\bundle-js.js') {
+            Copy-Item 'tools\bundle-js.js' -Destination (Join-Path $stageDir 'tools\bundle-js.js') -Force
+          }
+
+          $directorDest = Join-Path $stageDir 'tools\cs2-director-plugin'
+          New-Item -ItemType Directory -Path $directorDest -Force | Out-Null
+          Copy-Item 'tools\cs2-director-plugin\*.cs' -Destination $directorDest -Force
+          Copy-Item 'tools\cs2-director-plugin\*.csproj' -Destination $directorDest -Force
+
+          $logoDest = Join-Path $stageDir 'tools\cs2-replay-cache\avatars\team-logos'
+          New-Item -ItemType Directory -Path $logoDest -Force | Out-Null
+          if (Test-Path 'tools\cs2-replay-cache\avatars\team-logos\.gitkeep') {
+            Copy-Item 'tools\cs2-replay-cache\avatars\team-logos\.gitkeep' -Destination (Join-Path $logoDest '.gitkeep') -Force
+          }
+
+          $zipPath = Join-Path $env:RUNNER_TEMP $zipName
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
+          "zip_path=$zipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.stage.outputs.zip_name }}
+          path: ${{ steps.stage.outputs.zip_path }}
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.stage.outputs.tag }}
+          name: "CSGO -> CS2 Demo Converter ${{ steps.stage.outputs.tag }}"
+          generate_release_notes: true
+          files: ${{ steps.stage.outputs.zip_path }}

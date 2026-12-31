@@ -85,6 +85,8 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
     private bool _nativeBombPlanted;
     private bool _nativeBombDefused;
     private readonly Dictionary<int, PendingKill> _pendingKills = new();
+    private readonly HashSet<int> _silentClipSlaySlots = new();
+    private bool _clipDeadBotsCleaned;
     private readonly HashSet<int> _consumedKillIndices = new();
     private readonly HashSet<int> _consumedHurtIndices = new();
     private readonly Dictionary<int, DirectorHurt> _pendingNativeHurts = new();
@@ -766,6 +768,11 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
         if (pawn == null || !pawn.IsValid || victimCtrl == null || !victimCtrl.IsValid)
             return HookResult.Continue;
 
+        if (_active && _allowLethalDamageSlot == victimCtrl.Slot && _silentClipSlaySlots.Contains(victimCtrl.Slot))
+        {
+            return HookResult.Continue;
+        }
+
         if (_active && _allowLethalDamageSlot == victimCtrl.Slot && _pendingKills.ContainsKey(victimCtrl.Slot))
         {
             _lastKillAttributed = true;
@@ -1064,6 +1071,31 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
         if (@event.Userid is not { IsValid: true } victim)
             return HookResult.Continue;
 
+        if (_silentClipSlaySlots.Remove(victim.Slot))
+        {
+            info.DontBroadcast = true;
+            SyncControllerDeadState(victim);
+            Server.NextFrame(() =>
+            {
+                if (victim.IsValid)
+                {
+                    SyncControllerDeadState(victim);
+                    if (victim.Score < 0)
+                    {
+                        victim.Score = 0;
+                        Utilities.SetStateChanged(victim, "CCSPlayerController", "m_iScore");
+                    }
+                    if (victim.ActionTrackingServices != null &&
+                        victim.ActionTrackingServices.MatchStats.Kills < 0)
+                    {
+                        victim.ActionTrackingServices.MatchStats.Kills = 0;
+                        Utilities.SetStateChanged(victim, "CCSPlayerController", "m_pActionTrackingServices");
+                    }
+                }
+            });
+            return HookResult.Changed;
+        }
+
         if (!_pendingKills.Remove(victim.Slot, out var pending))
             return HookResult.Continue;
 
@@ -1157,6 +1189,46 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
 
         if (!_active || _script == null)
             return;
+
+        if (_script.IsClipped && !_clipDeadBotsCleaned)
+        {
+            _clipDeadBotsCleaned = true;
+            var aliveNames = new HashSet<string>(
+                _script.AliveAtStartNames.Where(n => !string.IsNullOrWhiteSpace(n)),
+                StringComparer.OrdinalIgnoreCase);
+            if (_ktrack != null)
+            {
+                foreach (var kp in _ktrack.Players)
+                {
+                    if (!string.IsNullOrWhiteSpace(kp.NameHint))
+                        aliveNames.Add(kp.NameHint);
+                }
+            }
+            if (aliveNames.Count > 0)
+            {
+                var slayed = 0;
+                foreach (var p in Utilities.GetPlayers())
+                {
+                    if (p is { IsValid: true, IsBot: true, PawnIsAlive: true } &&
+                        !aliveNames.Contains(p.PlayerName ?? string.Empty))
+                    {
+                        _silentClipSlaySlots.Add(p.Slot);
+                        _allowLethalDamageSlot = p.Slot;
+                        try
+                        {
+                            p.CommitSuicide(false, true);
+                        }
+                        finally
+                        {
+                            _allowLethalDamageSlot = -1;
+                        }
+                        slayed++;
+                    }
+                }
+                if (slayed > 0)
+                    Server.PrintToConsole($"[CSD CLIP] cleared {slayed} pre-dead spawn bots (alive={aliveNames.Count})");
+            }
+        }
 
         var replayTick = Server.TickCount - _liveStartTick;
         ClampUpcomingFirearmCooldowns(replayTick);
@@ -3099,6 +3171,8 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
         _nativeBombPlanted = false;
         _nativeBombDefused = false;
         _pendingKills.Clear();
+        _silentClipSlaySlots.Clear();
+        _clipDeadBotsCleaned = false;
         _consumedKillIndices.Clear();
         _consumedHurtIndices.Clear();
         _pendingNativeHurts.Clear();
@@ -3180,6 +3254,9 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
         public int WindowStartTick { get; set; }
         public int WindowEndTick { get; set; }
         public int Step { get; set; } = 2;
+        public bool IsClipped { get; set; }
+        public bool BombAlreadyPlanted { get; set; }
+        public List<string> AliveAtStartNames { get; set; } = new();
         public List<DirectorPlayer> Players { get; set; } = new();
         public List<DirectorKill> Kills { get; set; } = new();
         public List<DirectorHurt> HealthChanges { get; set; } = new();

@@ -344,6 +344,9 @@ async function main() {
         headshot: !!event.headshot,
         noscope: !!event.noscope,
         thrusmoke: !!event.thrusmoke,
+        attackerinair: !!event.attackerinair,
+        attackerblind: !!event.attackerblind,
+        assistedflash: !!event.assistedflash,
         penetrated: Number(event.penetrated || 0),
         clutch
       });

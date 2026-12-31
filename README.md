@@ -11,42 +11,48 @@
 
 ---
 
-## 核心功能
+## 核心功能（v1.1.0）
 
-- **载入与解析 CS:GO Demo**：支持文件选择或直接拖拽 `.dem`，自动识别地图、推定年份（`networkProtocol`）、回合时间轴、选手与击杀明细。
-- **回合勾选与高光筛选**：可按选手查看每回合击杀数与武器详情，支持一键勾选高光回合 / 全选 / 清空。
-- **源时代老地图匹配与创意工坊直达**：按源 Demo 年份自动推荐对应的 CS2 创意工坊移植老图（如 2013–2017 Dust2、2014/2015–2019/2019–2023 Cache、老版 Inferno / Cobblestone / Nuke / Train 等）；若本地缺失目标地图，界面与转换前都会给出醒目警告，支持**点击直达 Steam 创意工坊下载**，或**一键改用本地 CS2 官方图**直接转换。
-- **历史头像管理（纯 .NET 图形处理）**：按当前 Demo 隔离存放自定义头像，内置战队队标库，支持单个导入或 CT / T 一键批量套用，自动将透明 PNG 队标纯黑垫底并压缩至 CS2 要求的 `<= 16 KiB`。
-- **高还原跨引擎重构导出**：
-  - 早期 CS:GO Demo（如 2014–2016 赛事）自动补全连续下蹲（`m_vecViewOffset[2]`）、盲狙（`noscope`）、空中击杀（`attackerinair`）、穿烟（`thrusmoke`）、全白/闪光助攻（`attackerblind` / `assistedflash`）标识，以及多帧 GOTV 丢包平滑插值与落地防穿模。
-  - CS2 地图地面高度自动采样重烘焙（Ground Z Probe + Cache）。
-- **VAC 安全隔离**：仅在离线本地 `-insecure` Dedicated CSTV 录制阶段临时启用 `gameinfo.gi` 中的 Metamod 搜索路径，录制结束、异常或手动停止后自动恢复原版 `gameinfo.gi`。
+- **开箱即用独立包（免 `npm install`）**：Release 已通过 `esbuild` 将解析与导出脚本预打包至 `dist/*.bundle.js`，内置多分辨率图标，解压后双击 `CSGO2CS2.exe` 或 `Start.bat` 即可启动（本地只需 Node.js 与 CS2）；支持直接把 `.dem` 拖到 `CSGO2CS2.exe` / `Start.bat` 上自动载入。
+- **载入与解析 CS:GO Demo**：支持拖拽 `.dem` 与**最近载入历史记录下拉**，自动识别地图、推定年份（`networkProtocol`）、回合时间轴、选手与击杀明细（含盲狙 / 空中 / 穿烟 / 全白 / 闪光助攻）。
+- **自定义高光列表与片段裁剪**：
+  - 回合列表采用自绘彩色徽章（`ACE` / `4K` / `3K`、`NoScope` / `Air` / `Smoke` / `1vN`），悬停显示该回合详细击杀时间轴。
+  - 支持开启 **高光片段裁剪（Clip Trim）**：按选定选手击杀自动截取「首杀前 N 秒 ~ 末杀后 N 秒」，自动保留进窗前仍在扩散的烟雾弹、C4 炸弹状态，并在 CS2 服务端静默清理窗前已阵亡的 Bot（无多余击杀广播）。
+- **跨 Demo 批处理队列与同图复用**：可将不同 Demo / 不同回合加入**批处理队列**，转换时按目标 CS2 地图自动分组，同一张地图仅启动 1 次 CS2 Dedicated 服务端连续录制，大幅减少重复切图耗时。
+- **一键在 CS2 安全播放**：导出完成弹窗与主界面均提供 **`一键在 CS2 安全播放`**，自动以 `+cl_demo_predict 0 +playdemo "<路径>"` 拉起本地 CS2，避免误开 TrueView 导致闪屏与动作错乱。
+- **工具箱（工坊老图库 / 命名模板 / 缓存清理）**：
+  - 内置 **源时代老地图目录浏览器**（覆盖 2013–2023 Dust2 / Cache / Inferno / Cobblestone / Nuke / Train / Mirage 等），本地缺图时直接警报并可一键直达 Steam 创意工坊，或一键切换本地 CS2 官方图。
+  - 自定义输出文件名模板（支持 `{demo}`、`{player}`、`{map}`、`{round}`、`{kills}`、`{clip}` 占位符）及地面高度缓存 / 临时目录清理。
+- **历史头像管理（缩略图 + 拖拽替换）**：纯 `.NET GDI+` 渲染 `32×32` 缩略图预览列，支持将本地图片直接拖拽到选手行替换、内置战队队标库一键批量套用 CT / T，自动纯黑垫底并压缩至 `<= 16 KiB`。
+- **在线插件管理与双语切换**：支持 **中 / 英文实时切换（`ZH / EN`）**；插件管理器可一键安装或在线检查更新 Metamod / CounterStrikeSharp / DemoTracer 与重编译 `CsgoHighlightDirector`；启动时自动巡检 `gameinfo.gi` 残留并提示一键恢复 VAC 安全状态。
+- **高还原跨引擎重构导出**：自动补全早期 Demo（如 2014–2016）连续下蹲（`m_vecViewOffset[2]`）、击杀特殊标识、GOTV 丢包平滑插值、地面高度采样重烘焙（Ground Z Probe + Cache）以及 VAC 安全 `gameinfo.gi` 自动还原。
 
 ---
 
 ## 快速开始
 
-### 方式一：直接下载 Release（推荐）
-1. 前往 [Releases](https://github.com/Lov1nglife/csgo2cs2-demo-converter/releases) 下载最新版 `CSGO2CS2-Demo-Converter-v1.0.1-win64.zip` 并解压。
+### 方式一：直接下载 Release（推荐，免 `npm install`）
+1. 前往 [Releases](https://github.com/Lov1nglife/csgo2cs2-demo-converter/releases) 下载最新版 `CSGO2CS2-Demo-Converter-v1.1.0-win64.zip` 并解压。
 2. 确保本机已安装 [Node.js LTS](https://nodejs.org/) 与 **Counter-Strike 2**。
-3. 双击运行 **`Start.bat`**（首次运行会自动安装 `demofile` 依赖并启动 `CSGO2CS2.exe`）。
+3. 双击运行 **`CSGO2CS2.exe`** 或 **`Start.bat`**（也可以直接把 `.dem` 文件拖到 `CSGO2CS2.exe` / `Start.bat` 图标上快速载入）。
 
-### 方式二：从源码运行
+### 方式二：从源码构建与运行
 ```powershell
 git clone https://github.com/Lov1nglife/csgo2cs2-demo-converter.git
 cd csgo2cs2-demo-converter
 npm install
-.\build-launcher.ps1   # 可选：编译生成 CSGO2CS2.exe
+npm run build:js       # 生成 dist/*.bundle.js
+.\build-launcher.ps1   # 编译生成 CSGO2CS2.exe
 .\Start.bat
 ```
 
 ### 使用步骤
-1. 工具会自动扫描注册表与 Steam 库目录识别 CS2；若顶部显示 **`✓ CS2 已识别`** 即可直接使用，仅当未识别或使用自定义目录时才需手动指定 `cs2.exe`。接着点击 **`✓ CS2 插件就绪 / 缺少环境 · 点击安装`** 自动部署 Metamod、CounterStrikeSharp、DemoTracer 并编译 `CsgoHighlightDirector`（支持实时日志与进度条显示）。
-2. 在 **01 载入与解析** 选择或拖入 `.dem`，点击 **「解析 DEM」**。
+1. 工具会自动扫描注册表与 Steam 库目录识别 CS2；若顶部显示 **`✓ CS2 已识别`** 即可直接使用，仅当未识别或使用自定义目录时才需手动指定 `cs2.exe`。接着点击 **`✓ CS2 插件就绪 / 缺少环境 · 点击安装`** 打开插件管理，可一键安装或在线更新 Metamod、CounterStrikeSharp、DemoTracer 并编译 `CsgoHighlightDirector`（带实时日志与进度条）。
+2. 在 **01 载入与解析** 选择、历史下拉或拖入 `.dem`，点击 **「解析 DEM」**。
 3. 在 **02 老地图匹配与下载** 确认目标地图；如果显示红色缺图警告，点 **`前往下载创意工坊地图 ↗`** 订阅并等待 Steam 下载完成，或点击 **`改用 CS2 官方图`**。
-4. 如需还原历史队标或选手头像，点 **03 「历史头像管理…」** 导入（支持 PNG / JPG / BMP）。
-5. 在右侧勾选回合后点击 **「开始转换并导出 CS2 DEM →」**。
-6. 导出完成后，先在 CS2 控制台执行：
+4. 如需还原历史队标或选手头像，点 **03 「历史头像管理…」**（支持 PNG / JPG / BMP、拖拽替换与 `32×32` 缩略图预览）。
+5. 在右侧勾选回合（或开启**片段裁剪**、加入**批处理队列**）后点击 **「开始转换并导出 CS2 DEM →」**。
+6. 导出完成后可直接在弹窗点击 **「一键在 CS2 安全播放」**，或手动在 CS2 控制台执行：
    ```text
    cl_demo_predict 0
    playdemo "<导出的 .dem 路径>"
@@ -66,10 +72,14 @@ npm install
 
 ## English Summary
 
-**CS:GO → CS2 Demo Converter** is a lightweight standalone Windows GUI + CLI pipeline to convert **CS:GO (Source 1)** demo rounds into playable **CS2 (Source 2)** `.dem` files.
+**CS:GO → CS2 Demo Converter (v1.1.0)** is a standalone Windows GUI + CLI pipeline to convert **CS:GO (Source 1)** demo rounds and highlight clips into playable **CS2 (Source 2)** `.dem` files.
 
-- **Important when watching converted demos in CS2**: Always run **`cl_demo_predict 0`** in the CS2 console before `playdemo` to disable client-side TrueView prediction (converted CSTV bot-replay demos do not carry client `UserCmd` streams; leaving `cl_demo_predict 1` enabled causes flickering and broken first-person view/animations).
-- Includes year-matched CS:GO Workshop legacy map detection with missing-map warnings, per-demo Avatar Manager (pure .NET GDI+, no FFmpeg required), automatic ground-Z probing, GOTV gap de-choking, pre-2020 killfeed flag inference (`noscope`, `attackerinair`, `thrusmoke`, `attackerblind`, `assistedflash`), and VAC-safe `gameinfo.gi` restoration.
+- **Important when watching converted demos in CS2**: Always run **`cl_demo_predict 0`** in the CS2 console before `playdemo` to disable client-side TrueView prediction (converted CSTV bot-replay demos do not carry client `UserCmd` streams; leaving `cl_demo_predict 1` enabled causes flickering and broken first-person view/animations). Or simply click **"Play in CS2 Now"** after export.
+- **What's New in v1.1.0**:
+  - Pre-bundled `dist/*.bundle.js` via `esbuild` — Release zip runs without `npm install`, plus `.dem` drag-onto-EXE CLI auto-load.
+  - One-click safe CS2 playback (`+cl_demo_predict 0 +playdemo`), live `ZH / EN` language switch, and startup `gameinfo.gi` VAC-residual guard.
+  - Highlight **Clip Trim** (`--clip-start-tick` / `--clip-end-tick`) preserving active pre-window smokes, bomb state, and silent pre-dead bot cleanup.
+  - Cross-demo **Batch Queue** grouped by target map, owner-drawn round list badges (`ACE`, `4K`, `NoScope`, `Air`, `Smoke`, `1vN`) + kill tooltips, Recent Demos history, Avatar `32×32` thumbnails + drag-and-drop replacement, Toolbox (Workshop catalog, `{demo}/{player}/{map}/{round}/{kills}/{clip}` templates, cache cleaner), and online plugin updater.
 
 ---
 

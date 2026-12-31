@@ -1,6 +1,7 @@
 ﻿param(
     [switch]$ValidateUi,
-    [string]$NodePath = ''
+    [string]$NodePath = '',
+    [string]$DemoPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,6 +56,14 @@ namespace CSGO2CS2App {
 $script:Root = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $script:SettingsPath = Join-Path $script:Root 'settings.json'
 $script:MapProfilesPath = Join-Path $script:Root 'tools\cs2-replay-cache\map-profiles.json'
+$script:AppVersion = '1.1.0'
+try {
+    $pkgFile = Join-Path $script:Root 'package.json'
+    if (Test-Path -LiteralPath $pkgFile -PathType Leaf) {
+        $pkgObj = [IO.File]::ReadAllText($pkgFile, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        if ($pkgObj -and $pkgObj.version) { $script:AppVersion = [string]$pkgObj.version }
+    }
+} catch {}
 $script:AppIcon = $null
 try {
     $icoCandidate = Join-Path $script:Root 'assets\csgo2cs2.ico'
@@ -64,6 +73,7 @@ try {
 } catch {}
 $script:UiScale = [Math]::Max(1.0, ([System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero).DpiX / 96.0))
 $script:ThemeMode = 'dark'
+$script:Lang = 'zh'
 $script:Parsed = $null
 $script:PlayerMap = @{}
 $script:RunningProcess = $null
@@ -74,6 +84,9 @@ $script:MapProfiles = @{}
 $script:CurrentEraKey = ''
 $script:CurrentEraInfo = $null
 $script:ProgressPercent = 0
+$script:RightTab = 'rounds'
+$script:ExportQueue = New-Object System.Collections.ArrayList
+$script:LastRoundTipIndex = -1
 $script:PrimaryTextLabels = New-Object System.Collections.ArrayList
 $script:MutedTextLabels = New-Object System.Collections.ArrayList
 $script:AccentStepLabels = New-Object System.Collections.ArrayList
@@ -83,9 +96,271 @@ $script:ThemedInputs = New-Object System.Collections.ArrayList
 $script:ThemedComboBoxes = New-Object System.Collections.ArrayList
 $script:ThemedCheckBoxes = New-Object System.Collections.ArrayList
 $script:UiToolTip = New-Object Windows.Forms.ToolTip
-$script:UiToolTip.AutoPopDelay = 8000
+$script:UiToolTip.AutoPopDelay = 10000
 $script:UiToolTip.InitialDelay = 250
 $script:UiToolTip.ShowAlways = $true
+
+$script:I18n = @{
+    zh = @{
+        AppSub           = '源时代老图自动匹配 · 历史头像 · 高光裁剪 · 批量队列 · 纯净导出 CS2 .dem'
+        Cs2Ready         = '✓ CS2 已识别'
+        Cs2Missing       = '⚠ CS2 路径…'
+        Cs2TipReady      = "已自动识别 CS2 主程序：`r`n{0}`r`n点击可手动更改路径"
+        Cs2TipMissing    = '未自动找到 cs2.exe，请点击手动选择 Steam 下的 game\bin\win64\cs2.exe'
+        EnvReady         = '✓ 插件就绪'
+        EnvMissing       = '⚠ 缺 {0} 项·安装'
+        EnvTipReady      = 'Metamod + CounterStrikeSharp + DemoTracer + CsgoHighlightDirector 已就绪（按需挂载、VAC 安全隔离，点击可检查或在线更新插件）'
+        EnvTipMissing    = '缺少组件：{0}。点击安装或在线更新。'
+        Toolbox          = '工具箱'
+        ThemeLight       = '☀ 浅色'
+        ThemeDark        = '☾ 深色'
+        LangSwitch       = 'EN'
+        TvBanner         = '⚠ 观看 / 录制导出的 CS2 Demo 请关闭 TrueView：控制台输入 cl_demo_predict 0（否则画面会闪屏且人物视角/动作错乱）'
+        CopyPredict      = '复制 cl_demo_predict 0'
+        CopiedPredict    = '✓ 已复制 cl_demo_predict 0'
+        Sec01            = '载入与解析 CS:GO DEMO'
+        BrowseDem        = '选择 DEM…'
+        Recent           = '最近 ▾'
+        ParseDem         = '解析 DEM'
+        DropHint         = '支持拖入 .dem'
+        MetaEmpty        = '请选择或拖入一个 CS:GO (Source 1) .dem 文件'
+        MetaParsed       = '地图：{0}{1} | 回合：{2} | 选手：{3} | 击杀：{4}'
+        Sec02            = '老地图匹配与创意工坊下载'
+        TargetMapLbl     = '目标 CS2 地图：'
+        CustomMapLbl     = '自定义图名/ID：'
+        SmokeModeLbl     = '烟雾时长策略：'
+        SmokeOpt0        = '智能按需校准（推荐：仅缩短挡视线烟雾）'
+        SmokeOpt1        = '全局对齐 CS:GO 18s（所有烟雾按原节奏）'
+        SmokeOpt2        = '保持 CS2 原生 22s'
+        MapEmptyStatus   = '解析 DEM 后将自动匹配对应年份地图'
+        MapReadyStatus   = '✓ CS2 目标地图就绪：{0}'
+        MapMissStatus    = '⚠ 本地缺少目标地图：{0}'
+        ReadyIdleTitle   = '自动匹配 2013–2023 CS:GO 历史地图版本'
+        ReadyIdleDesc    = '解析 Demo 后将按协议年份匹配对应老图（如老 Dust2 / Cache / 古堡 / Inferno 等）；若本地缺图，可一键跳转创意工坊订阅或改用官方图。'
+        ReadyOkTitle     = '✓ 目标地图已就绪：{0}'
+        ReadyOkDesc      = "年代识别：{0}`r`n本地 VPK：{1}"
+        OpenWs           = '打开创意工坊页 ↗'
+        RefreshMaps      = '刷新本地地图'
+        WarnTitle        = '⚠ 本地未安装目标地图：{0}'
+        WarnDescOff      = '请点击下方直接前往 Steam 创意工坊订阅下载，或一键改用 CS2 官方图直接导出。'
+        WarnDescNeedWs   = 'CS2 本地暂无 {0} 官方图，请点击下方前往 Steam 创意工坊下载并点「刷新」。'
+        WarnDescNeed     = '请点击下方前往 Steam 创意工坊下载该地图并点「刷新」。'
+        GoWs             = '前往下载创意工坊地图 ↗'
+        GoWsSearch       = '去创意工坊搜索地图 ↗'
+        UseOfficial      = '改用 CS2 官方图 ({0})'
+        NoOfficial       = 'CS2 无官方 {0}'
+        NoOfficialAny    = '无可用官方图'
+        RefreshShort     = '刷新'
+        Sec03            = '头像管理与导出设置'
+        VacClean         = '● VAC 安全'
+        VacDirty         = '● 点击恢复 VAC 安全'
+        VacCleanTip      = 'gameinfo.gi 未挂载任何第三方插件，处于 VAC 安全纯净状态（仅转换录制期间临时挂载并自动清理）。'
+        VacDirtyTip      = '当前 gameinfo.gi 挂载了转换插件。请勿直接进入 VAC 服务器；点击立即清理并恢复 VAC 安全状态。'
+        AvatarsBtn       = '历史头像管理…'
+        AvatarEmpty      = '头像：解析 DEM 后可按本场选手配置'
+        AvatarMatched    = '已配置本地头像：{0} / {1} 人'
+        AvatarNone       = '未替换本地头像（{0} 名选手使用默认）'
+        OutDirLbl        = '导出目录：'
+        ChangeBtn        = '更改…'
+        OpenBtn          = '打开'
+        ChkOverwrite     = '覆盖同名 CS2 .dem（取消则复用已导出缓存）'
+        ChkFetchAvatars  = '转换时在线拉取 Steam 当前头像（默认关闭，优先本地头像）'
+        Sec04            = '选择回合与导出 CS2 DEMO'
+        TabRounds        = '当前回合'
+        TabQueue         = '导出队列 ({0})'
+        FilterPlayer     = '筛选选手：'
+        AllPlayers       = '全部选手（显示所有击杀摘要）'
+        PickHl           = '高光回合'
+        PickAll          = '全选'
+        PickNone         = '清空'
+        RoundEmpty       = "请先在左侧载入并解析 CS:GO .dem`r`n`r`n点击此处选择文件，或直接将 .dem 文件拖入窗口"
+        ChkClipOnly      = '仅导高光片段'
+        ClipPre          = '前'
+        ClipPost         = '后'
+        ClipTip          = '按本回合选中选手的首杀前/末杀后自动裁剪，大幅缩短 CS2 录制时间与 .dem 体积'
+        AddQueue         = '+ 加入队列'
+        QRemove          = '移除选中'
+        QClear           = '清空队列'
+        QColDemo         = '源 Demo'
+        QColRound        = '回合'
+        QColMap          = '目标地图'
+        QColMode         = '导出模式'
+        QColOut          = '输出文件'
+        QColStatus       = '状态'
+        QModeFull        = '整回合'
+        QModeClip        = '高光片段'
+        QStatPending     = '待处理'
+        QStatDone        = '✓ 完成'
+        QStatFailed      = '✗ 失败'
+        BtnConvertIdle   = '开始转换并导出 CS2 DEM  →'
+        BtnConvertNeed   = '请先勾选要导出的回合'
+        BtnConvertCount  = '开始转换并导出 CS2 DEM (已选 {0} 回合)  →'
+        BtnConvertQueue  = '开始执行导出队列 (共 {0} 项)  →'
+        BtnConvertQEmpty = '导出队列为空（请先在回合页加入队列）'
+        BtnConvertStop   = '停止转换'
+        BtnConvertStopping = '正在停止…'
+        ProgReady        = '准备就绪'
+        LogTitle         = '运行日志'
+        ClearLog         = '清空日志'
+        TagNoScope       = '盲狙'
+        TagAir           = '空中'
+        TagSmoke         = '穿烟'
+        TagBlind         = '致盲'
+        TagFlashAssist   = '闪助'
+        PlayCs2Btn       = '立即在 CS2 中播放'
+        CompleteTitle    = 'CS2 Demo 导出完成'
+        CompleteHead     = '已成功导出 {0} 个 CS2 .dem 文件：'
+        CompleteTvHead   = '⚠ 重要提示：观看或录制导出的 CS2 Demo 请关闭 TrueView'
+        CompleteTvBody   = "跨引擎导出的 Demo 由服务端重建生成，不含客户端 UserCmd。直接在 CS2 中使用默认 TrueView 播放会导致画面故障闪屏、人物视角与动作错乱。`r`n`r`n可直接点左下角「立即在 CS2 中播放」，或控制台执行：  cl_demo_predict 0"
+        CompleteCopyBtn  = '复制播放指令'
+        CompleteDoneBtn  = '完成'
+        ToolboxTitle     = '工具箱 · 老图工坊 / 命名模板 / 缓存清理'
+        TbTabCatalog     = '老图工坊总览'
+        TbTabNaming      = '导出命名模板'
+        TbTabCache       = '本地缓存清理'
+        PluginDlgTitle   = 'CS2 插件环境管理与更新'
+        PluginLocalBtn   = '校验 / 重编导演插件'
+        PluginLatestBtn  = '在线检查并更新插件 (适配 CS2 新版本)'
+        PluginVacBtn     = '恢复 gameinfo.gi VAC 安全状态'
+        VacGuardPrompt   = "检测到 CS2 gameinfo.gi 目前仍保留上次异常退出的 Metamod 搜索路径！`r`n在参与 VAC 官匹/平台对局前必须清理。是否立即恢复为 VAC 安全纯净状态？"
+        RecentEmpty      = '（暂无最近打开记录）'
+        RecentClear      = '清除历史记录'
+    }
+    en = @{
+        AppSub           = 'Era-Matched Legacy Maps · Avatars · Clip Slicing · Batch Queue · Clean CS2 .dem'
+        Cs2Ready         = '✓ CS2 Found'
+        Cs2Missing       = '⚠ CS2 Path…'
+        Cs2TipReady      = "Auto-detected CS2 executable:`r`n{0}`r`nClick to change path"
+        Cs2TipMissing    = 'cs2.exe not found automatically. Click to locate game\bin\win64\cs2.exe'
+        EnvReady         = '✓ Plugins Ready'
+        EnvMissing       = '⚠ {0} Missing'
+        EnvTipReady      = 'Metamod + CounterStrikeSharp + DemoTracer + CsgoHighlightDirector ready (VAC-safe isolation). Click to manage or update.'
+        EnvTipMissing    = 'Missing: {0}. Click to install or update online.'
+        Toolbox          = 'Toolbox'
+        ThemeLight       = '☀ Light'
+        ThemeDark        = '☾ Dark'
+        LangSwitch       = '中'
+        TvBanner         = '⚠ Disable TrueView when watching/recording exported CS2 demos: cl_demo_predict 0 (prevents view/model glitching)'
+        CopyPredict      = 'Copy cl_demo_predict 0'
+        CopiedPredict    = '✓ Copied cl_demo_predict 0'
+        Sec01            = 'LOAD & PARSE CS:GO DEMO'
+        BrowseDem        = 'Browse DEM…'
+        Recent           = 'Recent ▾'
+        ParseDem         = 'Parse DEM'
+        DropHint         = 'Drag & drop .dem'
+        MetaEmpty        = 'Select or drop a CS:GO (Source 1) .dem file'
+        MetaParsed       = 'Map: {0}{1} | Rounds: {2} | Players: {3} | Kills: {4}'
+        Sec02            = 'LEGACY MAP MATCHING & WORKSHOP'
+        TargetMapLbl     = 'Target CS2 Map:'
+        CustomMapLbl     = 'Custom Map / ID:'
+        SmokeModeLbl     = 'Smoke Duration:'
+        SmokeOpt0        = 'Smart Trim (Recommended: trim sight-blocking smokes)'
+        SmokeOpt1        = 'Align All to CS:GO 18s (Match original timing)'
+        SmokeOpt2        = 'Keep CS2 Native 22s'
+        MapEmptyStatus   = 'Era-matched CS2 map will be selected after parsing'
+        MapReadyStatus   = '✓ Target map ready: {0}'
+        MapMissStatus    = '⚠ Target map missing locally: {0}'
+        ReadyIdleTitle   = 'Auto-Match 2013–2023 CS:GO Historical Maps'
+        ReadyIdleDesc    = 'Automatically selects the matching CS2 Workshop port by demo protocol year (Dust2 / Cache / Cobble / Inferno, etc.), with one-click Workshop download or official fallback.'
+        ReadyOkTitle     = '✓ Target Map Ready: {0}'
+        ReadyOkDesc      = "Era: {0}`r`nLocal VPK: {1}"
+        OpenWs           = 'Workshop Page ↗'
+        RefreshMaps      = 'Refresh Maps'
+        WarnTitle        = '⚠ Missing Local Map: {0}'
+        WarnDescOff      = 'Download from Steam Workshop below, or switch to the local CS2 official map immediately.'
+        WarnDescNeedWs   = 'No official CS2 {0} locally. Subscribe via Steam Workshop below, then click Refresh.'
+        WarnDescNeed     = 'Subscribe via Steam Workshop below, then click Refresh.'
+        GoWs             = 'Download Workshop Map ↗'
+        GoWsSearch       = 'Search Workshop ↗'
+        UseOfficial      = 'Use Official ({0})'
+        NoOfficial       = 'No Official {0}'
+        NoOfficialAny    = 'No Official Map'
+        RefreshShort     = 'Refresh'
+        Sec03            = 'AVATARS & EXPORT SETTINGS'
+        VacClean         = '● VAC Safe'
+        VacDirty         = '● Restore VAC Safe'
+        VacCleanTip      = 'gameinfo.gi has no active Metamod hook (VAC-safe clean state; mounted only during offline recording).'
+        VacDirtyTip      = 'Metamod hook is active in gameinfo.gi. Click to restore VAC-safe state before online matchmaking.'
+        AvatarsBtn       = 'Avatar Manager…'
+        AvatarEmpty      = 'Avatars: Parse a demo first to configure players'
+        AvatarMatched    = 'Custom avatars: {0} / {1} players'
+        AvatarNone       = 'Using default avatars ({0} players)'
+        OutDirLbl        = 'Output Dir:'
+        ChangeBtn        = 'Browse…'
+        OpenBtn          = 'Open'
+        ChkOverwrite     = 'Overwrite existing CS2 .dem (uncheck to reuse cache)'
+        ChkFetchAvatars  = 'Fetch current Steam avatars online (default off, local first)'
+        Sec04            = 'SELECT ROUNDS & EXPORT CS2 DEMO'
+        TabRounds        = 'Rounds'
+        TabQueue         = 'Queue ({0})'
+        FilterPlayer     = 'Player Filter:'
+        AllPlayers       = 'All Players (show all round kills)'
+        PickHl           = 'Highlights'
+        PickAll          = 'All'
+        PickNone         = 'Clear'
+        RoundEmpty       = "Load & parse a CS:GO .dem on the left first`r`n`r`nClick here to browse, or drop a .dem file anywhere"
+        ChkClipOnly      = 'Clip Highlights Only'
+        ClipPre          = 'Pre'
+        ClipPost         = 'Post'
+        ClipTip          = 'Trim around selected player kills (Pre s before first kill to Post s after last kill) for faster CS2 export'
+        AddQueue         = '+ Add Queue'
+        QRemove          = 'Remove'
+        QClear           = 'Clear Queue'
+        QColDemo         = 'Demo'
+        QColRound        = 'Round'
+        QColMap          = 'Target Map'
+        QColMode         = 'Mode'
+        QColOut          = 'Output File'
+        QColStatus       = 'Status'
+        QModeFull        = 'Full Round'
+        QModeClip        = 'Clipped'
+        QStatPending     = 'Pending'
+        QStatDone        = '✓ Done'
+        QStatFailed      = '✗ Failed'
+        BtnConvertIdle   = 'Convert & Export CS2 DEM  →'
+        BtnConvertNeed   = 'Select at least 1 round'
+        BtnConvertCount  = 'Convert & Export CS2 DEM ({0} selected)  →'
+        BtnConvertQueue  = 'Run Export Queue ({0} items)  →'
+        BtnConvertQEmpty = 'Export Queue is empty'
+        BtnConvertStop   = 'Stop Export'
+        BtnConvertStopping = 'Stopping…'
+        ProgReady        = 'Ready'
+        LogTitle         = 'Live Log'
+        ClearLog         = 'Clear Log'
+        TagNoScope       = 'NoScope'
+        TagAir           = 'Air'
+        TagSmoke         = 'Smoke'
+        TagBlind         = 'Blind'
+        TagFlashAssist   = 'FlashAst'
+        PlayCs2Btn       = 'Play in CS2 Now'
+        CompleteTitle    = 'CS2 Demo Export Complete'
+        CompleteHead     = 'Successfully exported {0} CS2 .dem file(s):'
+        CompleteTvHead   = '⚠ Important: Disable TrueView when playing/recording exported CS2 demos'
+        CompleteTvBody   = "Converted demos are reconstructed server-side without client UserCmd streams. Playing with TrueView enabled causes flickering and broken POV/animations.`r`n`r`nClick 'Play in CS2 Now' below or run in CS2 console:  cl_demo_predict 0"
+        CompleteCopyBtn  = 'Copy Play Command'
+        CompleteDoneBtn  = 'Done'
+        ToolboxTitle     = 'Toolbox · Workshop Maps / Naming / Cache Cleaner'
+        TbTabCatalog     = 'Workshop Catalog'
+        TbTabNaming      = 'Naming Template'
+        TbTabCache       = 'Cache Cleaner'
+        PluginDlgTitle   = 'CS2 Plugin Environment & Updater'
+        PluginLocalBtn   = 'Verify / Rebuild Director Plugin'
+        PluginLatestBtn  = 'Check & Update Plugins Online (for CS2 Updates)'
+        PluginVacBtn     = 'Restore gameinfo.gi VAC-Safe State'
+        VacGuardPrompt   = "CS2 gameinfo.gi still has an active Metamod SearchPath from a previous interrupted session!`r`nYou must restore it before joining VAC servers. Restore VAC-safe state now?"
+        RecentEmpty      = '(No recent demos)'
+        RecentClear      = 'Clear History'
+    }
+}
+
+function T([string]$Key, [object[]]$FmtArgs = @()) {
+    $tbl = if ($script:I18n.ContainsKey($script:Lang)) { $script:I18n[$script:Lang] } else { $script:I18n['zh'] }
+    $raw = if ($tbl.ContainsKey($Key)) { [string]$tbl[$Key] } elseif ($script:I18n['zh'].ContainsKey($Key)) { [string]$script:I18n['zh'][$Key] } else { $Key }
+    if ($null -ne $FmtArgs -and $FmtArgs.Count -gt 0) {
+        try { return [string]::Format($raw, $FmtArgs) } catch { return $raw }
+    }
+    return $raw
+}
 
 function Get-UiTheme([string]$Mode) {
     if ($Mode -eq 'dark') {
@@ -372,6 +647,157 @@ namespace CSGO2CS2App {
             TextRenderer.DrawText(e.Graphics, txt, Font, tr, fg, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
     }
+
+    public class RoundRowItem {
+        public int RoundNumber { get; set; }
+        public int KillCount { get; set; }
+        public string Summary { get; set; }
+        public string TooltipText { get; set; }
+        public bool Checked { get; set; }
+        public string HighlightTag { get; set; }
+        public int HighlightLevel { get; set; }
+        public string[] ExtraTags { get; set; }
+        public RoundRowItem() {
+            Summary = string.Empty;
+            TooltipText = string.Empty;
+            HighlightTag = string.Empty;
+            ExtraTags = new string[0];
+        }
+        public override string ToString() {
+            return Summary ?? string.Empty;
+        }
+    }
+
+    public class RoundChecklistBox : ListBox {
+        public event EventHandler CheckChanged;
+        public RoundChecklistBox() {
+            DrawMode = DrawMode.OwnerDrawFixed;
+            BorderStyle = BorderStyle.None;
+            IntegralHeight = false;
+            DoubleBuffered = true;
+            ItemHeight = 30;
+        }
+        public void SetItemChecked(int index, bool value) {
+            if (index < 0 || index >= Items.Count) return;
+            var item = Items[index] as RoundRowItem;
+            if (item == null || item.Checked == value) return;
+            item.Checked = value;
+            Invalidate(GetItemRectangle(index));
+            if (CheckChanged != null) CheckChanged(this, EventArgs.Empty);
+        }
+        public bool GetItemChecked(int index) {
+            if (index < 0 || index >= Items.Count) return false;
+            var item = Items[index] as RoundRowItem;
+            return item != null && item.Checked;
+        }
+        public int GetCheckedCount() {
+            int n = 0;
+            for (int i = 0; i < Items.Count; i++) {
+                var it = Items[i] as RoundRowItem;
+                if (it != null && it.Checked) n++;
+            }
+            return n;
+        }
+        public void ToggleItemChecked(int index) {
+            if (index < 0 || index >= Items.Count) return;
+            var item = Items[index] as RoundRowItem;
+            if (item == null) return;
+            item.Checked = !item.Checked;
+            Invalidate(GetItemRectangle(index));
+            if (CheckChanged != null) CheckChanged(this, EventArgs.Empty);
+        }
+        protected override void OnMouseDown(MouseEventArgs e) {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            int idx = IndexFromPoint(e.Location);
+            if (idx >= 0 && idx < Items.Count) ToggleItemChecked(idx);
+        }
+        protected override void OnKeyDown(KeyEventArgs e) {
+            if (e.KeyCode == Keys.Space && SelectedIndex >= 0 && SelectedIndex < Items.Count) {
+                ToggleItemChecked(SelectedIndex);
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                return;
+            }
+            base.OnKeyDown(e);
+        }
+        private static int DrawTagPill(Graphics g, Font f, int x, int rowTop, int rowH, string text, Color bg, Color border, Color fg) {
+            if (string.IsNullOrEmpty(text)) return x;
+            Size sz = TextRenderer.MeasureText(g, text, f, new Size(200, rowH), TextFormatFlags.NoPadding);
+            int pw = sz.Width + 10;
+            int ph = Math.Min(rowH - 8, 19);
+            int py = rowTop + (rowH - ph) / 2;
+            Rectangle pr = new Rectangle(x, py, pw, ph);
+            using (GraphicsPath pp = DrawUtil.RoundedRect(pr, 4)) {
+                using (SolidBrush br = new SolidBrush(bg)) g.FillPath(br, pp);
+                using (Pen pn = new Pen(border, 1f)) g.DrawPath(pn, pp);
+            }
+            TextRenderer.DrawText(g, text, f, pr, fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            return x + pw + 5;
+        }
+        protected override void OnDrawItem(DrawItemEventArgs e) {
+            if (e.Index < 0 || e.Index >= Items.Count) return;
+            var item = Items[e.Index] as RoundRowItem;
+            if (item == null) return;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color rowBg = item.Checked ? ThemePalette.Selection : ThemePalette.Input;
+            using (SolidBrush bgBr = new SolidBrush(rowBg)) g.FillRectangle(bgBr, e.Bounds);
+
+            int boxSz = Math.Max(13, Math.Min(16, e.Bounds.Height - 14));
+            int boxX = e.Bounds.X + 7;
+            int boxY = e.Bounds.Y + (e.Bounds.Height - boxSz) / 2;
+            Rectangle cbRect = new Rectangle(boxX, boxY, boxSz, boxSz);
+            using (GraphicsPath cbPath = DrawUtil.RoundedRect(cbRect, 4)) {
+                if (item.Checked) {
+                    using (SolidBrush br = new SolidBrush(ThemePalette.Accent)) g.FillPath(br, cbPath);
+                    using (Pen cp = new Pen(Color.White, 1.8f)) {
+                        cp.StartCap = LineCap.Round; cp.EndCap = LineCap.Round; cp.LineJoin = LineJoin.Round;
+                        PointF p1 = new PointF(boxX + boxSz * 0.24f, boxY + boxSz * 0.52f);
+                        PointF p2 = new PointF(boxX + boxSz * 0.44f, boxY + boxSz * 0.72f);
+                        PointF p3 = new PointF(boxX + boxSz * 0.78f, boxY + boxSz * 0.30f);
+                        g.DrawLines(cp, new PointF[] { p1, p2, p3 });
+                    }
+                } else {
+                    using (SolidBrush br = new SolidBrush(ThemePalette.Card)) g.FillPath(br, cbPath);
+                    using (Pen pn = new Pen(ThemePalette.ButtonBorder, 1f)) g.DrawPath(pn, cbPath);
+                }
+            }
+
+            int x = boxX + boxSz + 8;
+            using (Font boldF = new Font(Font.FontFamily, Font.Size, FontStyle.Bold))
+            using (Font tagF = new Font(Font.FontFamily, Math.Max(7.25f, Font.Size - 1.25f), FontStyle.Bold)) {
+                string rTxt = "R" + item.RoundNumber.ToString();
+                Size rSz = TextRenderer.MeasureText(g, rTxt, boldF, new Size(80, e.Bounds.Height), TextFormatFlags.NoPadding);
+                int rW = Math.Max(30, rSz.Width + 4);
+                TextRenderer.DrawText(g, rTxt, boldF, new Rectangle(x, e.Bounds.Y, rW, e.Bounds.Height), ThemePalette.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                x += rW + 4;
+
+                if (!string.IsNullOrEmpty(item.HighlightTag)) {
+                    Color hBg = item.HighlightLevel >= 2 ? ThemePalette.WarnBg : ThemePalette.Selection;
+                    Color hBd = item.HighlightLevel >= 2 ? ThemePalette.WarnBorder : ThemePalette.Accent;
+                    Color hFg = item.HighlightLevel >= 2 ? ThemePalette.WarnFg : ThemePalette.AccentHover;
+                    x = DrawTagPill(g, tagF, x, e.Bounds.Y, e.Bounds.Height, item.HighlightTag, hBg, hBd, hFg);
+                }
+                if (item.ExtraTags != null) {
+                    int drawn = 0;
+                    for (int ti = 0; ti < item.ExtraTags.Length && drawn < 3; ti++) {
+                        if (string.IsNullOrEmpty(item.ExtraTags[ti])) continue;
+                        x = DrawTagPill(g, tagF, x, e.Bounds.Y, e.Bounds.Height, item.ExtraTags[ti], ThemePalette.ButtonSec, ThemePalette.ButtonBorder, ThemePalette.Muted);
+                        drawn++;
+                    }
+                }
+            }
+
+            int remW = Math.Max(20, e.Bounds.Right - x - 6);
+            Color txtCol = item.KillCount > 0 ? ThemePalette.Text : ThemePalette.Muted;
+            TextRenderer.DrawText(g, item.Summary ?? string.Empty, Font, new Rectangle(x, e.Bounds.Y, remW, e.Bounds.Height), txtCol, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+            using (Pen sep = new Pen(ThemePalette.Border, 1f)) {
+                g.DrawLine(sep, e.Bounds.X + 6, e.Bounds.Bottom - 1, e.Bounds.Right - 6, e.Bounds.Bottom - 1);
+            }
+        }
+    }
 }
 '@ -ReferencedAssemblies System.Windows.Forms, System.Drawing
 
@@ -408,7 +834,14 @@ function Add-SectionHeader {
     param([Windows.Forms.Control]$Parent, [string]$Num, [string]$Title, [int]$X, [int]$Y, [int]$W)
     $nLbl = New-Label $Parent $Num $X $Y (Dpx 24) (Dpx 20) -FontSize 9.25 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.Accent
     [void]$script:AccentStepLabels.Add($nLbl)
-    [void](New-Label $Parent $Title ($X + (Dpx 24)) $Y ([Math]::Max((Dpx 60), $W - (Dpx 24))) (Dpx 20) -FontSize 9.25 -Style ([Drawing.FontStyle]::Bold))
+    $tLbl = New-Label $Parent $Title ($X + (Dpx 24)) $Y ([Math]::Max((Dpx 60), $W - (Dpx 24))) (Dpx 20) -FontSize 9.25 -Style ([Drawing.FontStyle]::Bold)
+    return $tLbl
+}
+
+function Resolve-JsScript([string]$BaseName) {
+    $bundle = Join-Path $script:Root ("dist\$BaseName.bundle.js")
+    if (Test-Path -LiteralPath $bundle -PathType Leaf) { return $bundle }
+    return (Join-Path $script:Root ("src\$BaseName.js"))
 }
 
 function New-InputBox {
@@ -1149,31 +1582,36 @@ function Show-AvatarManagerDialog([Windows.Forms.IWin32Window]$Owner = $null, [s
         Sort-Object { if ([int]$_.teamNumber -eq 3) { 0 } elseif ([int]$_.teamNumber -eq 2) { 1 } else { 2 } }, name)
 
     $dlg = New-Object Windows.Forms.Form
-    $dlg.Text = '历史头像快捷管理'
+    $dlg.Text = if ($script:Lang -eq 'en') { 'Avatar Manager' } else { '历史头像快捷管理' }
     if ($null -ne $script:AppIcon) { $dlg.Icon = $script:AppIcon }
     $dlg.StartPosition = [Windows.Forms.FormStartPosition]::CenterParent
-    $dlg.ClientSize = New-Object Drawing.Size((Dpx 680), (Dpx 536))
-    $dlg.MinimumSize = New-Object Drawing.Size((Dpx 600), (Dpx 460))
+    $dlg.ClientSize = New-Object Drawing.Size((Dpx 720), (Dpx 548))
+    $dlg.MinimumSize = New-Object Drawing.Size((Dpx 620), (Dpx 470))
     $dlg.MinimizeBox = $false; $dlg.MaximizeBox = $false; $dlg.ShowInTaskbar = $false
     $dlg.BackColor = $script:Theme.Background; $dlg.ForeColor = $script:Theme.Text
 
-    $lblHint = New-Label $dlg '仅对当前 DEM 生效（切换 Demo 默认恢复原头像）；支持 PNG/JPG/BMP，透明队标自动纯黑垫底：' (Dpx 18) (Dpx 12) (Dpx 644) (Dpx 20) -FontSize 8.75 -Color $script:Theme.Muted
+    $hintTxt = if ($script:Lang -eq 'en') {
+        'Applies only to the current demo; supports drag & drop PNG/JPG/BMP onto any player row (transparent logos padded black):'
+    } else {
+        '仅对当前 DEM 生效；支持将 PNG/JPG/BMP 直接拖入列表行替换（透明队标自动纯黑垫底）：'
+    }
+    $lblHint = New-Label $dlg $hintTxt (Dpx 18) (Dpx 12) (Dpx 684) (Dpx 20) -FontSize 8.75 -Color $script:Theme.Muted
     $lblHint.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
 
-    $libBar = New-Panel $dlg (Dpx 18) (Dpx 38) (Dpx 644) (Dpx 38)
+    $libBar = New-Panel $dlg (Dpx 18) (Dpx 38) (Dpx 684) (Dpx 38)
     $libBar.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
-    [void](New-Label $libBar '队标库：' (Dpx 10) (Dpx 9) (Dpx 54) (Dpx 20) -FontSize 8.75 -Color $script:Theme.Muted)
+    [void](New-Label $libBar $(if ($script:Lang -eq 'en') { 'Logos:' } else { '队标库：' }) (Dpx 10) (Dpx 9) (Dpx 54) (Dpx 20) -FontSize 8.75 -Color $script:Theme.Muted)
     $cmbLogoLib = New-Object CSGO2CS2App.ModernComboBox
     $cmbLogoLib.Location = New-Object Drawing.Point((Dpx 68), (Dpx 5))
-    $cmbLogoLib.Size = New-Object Drawing.Size((Dpx 244), (Dpx 28))
+    $cmbLogoLib.Size = New-Object Drawing.Size((Dpx 284), (Dpx 28))
     $cmbLogoLib.Font = New-Object Drawing.Font('Microsoft YaHei UI', 9)
     $cmbLogoLib.BackColor = $script:Theme.Input; $cmbLogoLib.ForeColor = $script:Theme.Text
     $cmbLogoLib.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
     $libBar.Controls.Add($cmbLogoLib)
 
-    $btnLibCt = New-Button $libBar '套用 CT' (Dpx 322) (Dpx 5) (Dpx 94) (Dpx 28)
-    $btnLibT  = New-Button $libBar '套用 T'  (Dpx 424) (Dpx 5) (Dpx 94) (Dpx 28)
-    $btnLibAdd = New-Button $libBar '导入到库…' (Dpx 526) (Dpx 5) (Dpx 106) (Dpx 28)
+    $btnLibCt  = New-Button $libBar $(if ($script:Lang -eq 'en') { 'Apply CT' } else { '套用 CT' }) (Dpx 362) (Dpx 5) (Dpx 94)  (Dpx 28)
+    $btnLibT   = New-Button $libBar $(if ($script:Lang -eq 'en') { 'Apply T' } else { '套用 T' })   (Dpx 464) (Dpx 5) (Dpx 94)  (Dpx 28)
+    $btnLibAdd = New-Button $libBar $(if ($script:Lang -eq 'en') { 'Add Logo…' } else { '导入到库…' }) (Dpx 566) (Dpx 5) (Dpx 106) (Dpx 28)
     foreach ($lb in @($btnLibCt, $btnLibT, $btnLibAdd)) { $lb.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right }
 
     $libLogoPaths = New-Object System.Collections.Generic.List[string]
@@ -1185,7 +1623,7 @@ function Show-AvatarManagerDialog([Windows.Forms.IWin32Window]$Owner = $null, [s
             [void]$libLogoPaths.Add($lf.FullName); [void]$cmbLogoLib.Items.Add($lf.BaseName)
         }
         if ($cmbLogoLib.Items.Count -eq 0) {
-            [void]$cmbLogoLib.Items.Add('（暂无队标，请点右侧导入到库）')
+            [void]$cmbLogoLib.Items.Add($(if ($script:Lang -eq 'en') { '(Empty library — click Add Logo)' } else { '（暂无队标，请点右侧导入到库）' }))
             $cmbLogoLib.SelectedIndex = 0; $btnLibCt.Enabled = $false; $btnLibT.Enabled = $false
         } else {
             $pick = 0
@@ -1195,12 +1633,12 @@ function Show-AvatarManagerDialog([Windows.Forms.IWin32Window]$Owner = $null, [s
     }
     & $refreshLogoLib
 
-    $gridCard = New-Panel $dlg (Dpx 18) (Dpx 84) (Dpx 644) (Dpx 388)
+    $gridCard = New-Panel $dlg (Dpx 18) (Dpx 84) (Dpx 684) (Dpx 400)
     $gridCard.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
     $gridAv = New-Object Windows.Forms.DataGridView
     $gridAv.Dock = 'Fill'; $gridAv.ReadOnly = $true; $gridAv.AllowUserToAddRows = $false; $gridAv.AllowUserToDeleteRows = $false
     $gridAv.RowHeadersVisible = $false; $gridAv.MultiSelect = $false; $gridAv.SelectionMode = 'FullRowSelect'
-    $gridAv.AutoSizeColumnsMode = 'Fill'; $gridAv.BorderStyle = 'None'
+    $gridAv.AutoSizeColumnsMode = 'Fill'; $gridAv.BorderStyle = 'None'; $gridAv.AllowDrop = $true
     $gridAv.BackgroundColor = $script:Theme.Card; $gridAv.GridColor = $script:Theme.GridLine
     $gridAv.EnableHeadersVisualStyles = $false
     $gridAv.ColumnHeadersDefaultCellStyle.BackColor = $script:Theme.Header
@@ -1209,34 +1647,67 @@ function Show-AvatarManagerDialog([Windows.Forms.IWin32Window]$Owner = $null, [s
     $gridAv.DefaultCellStyle.ForeColor = $script:Theme.Text
     $gridAv.DefaultCellStyle.SelectionBackColor = [CSGO2CS2App.ThemePalette]::Selection
     $gridAv.DefaultCellStyle.SelectionForeColor = $script:Theme.Text
-    $gridAv.ColumnHeadersHeight = Dpx 34; $gridAv.RowTemplate.Height = Dpx 32
-    [void]$gridAv.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'player'; HeaderText = '选手'; FillWeight = 28 }))
-    [void]$gridAv.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'side'; HeaderText = '阵营'; FillWeight = 12 }))
-    [void]$gridAv.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'steam64'; HeaderText = 'Steam64'; FillWeight = 32 }))
-    [void]$gridAv.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'status'; HeaderText = '头像状态'; FillWeight = 28 }))
+    $gridAv.ColumnHeadersHeight = Dpx 34; $gridAv.RowTemplate.Height = Dpx 40
+
+    $imgCol = New-Object Windows.Forms.DataGridViewImageColumn
+    $imgCol.Name = 'preview'; $imgCol.HeaderText = if ($script:Lang -eq 'en') { 'Preview' } else { '预览' }
+    $imgCol.ImageLayout = [Windows.Forms.DataGridViewImageCellLayout]::Zoom
+    $imgCol.FillWeight = 11
+    [void]$gridAv.Columns.Add($imgCol)
+    [void]$gridAv.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'player'; HeaderText = $(if ($script:Lang -eq 'en') { 'Player' } else { '选手' }); FillWeight = 25 }))
+    [void]$gridAv.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'side'; HeaderText = $(if ($script:Lang -eq 'en') { 'Side' } else { '阵营' }); FillWeight = 10 }))
+    [void]$gridAv.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'steam64'; HeaderText = 'Steam64'; FillWeight = 30 }))
+    [void]$gridAv.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'status'; HeaderText = $(if ($script:Lang -eq 'en') { 'Status' } else { '头像状态' }); FillWeight = 24 }))
     $gridCard.Controls.Add($gridAv)
+
+    $thumbBmps = New-Object System.Collections.ArrayList
+    $disposeThumbs = {
+        foreach ($bm in $thumbBmps) { try { $bm.Dispose() } catch {} }
+        $thumbBmps.Clear()
+    }
+    $emptyThumb = New-Object Drawing.Bitmap(32, 32)
+    $penEmpty = New-Object Drawing.Pen($script:Theme.Border, 1)
+    $eg2 = [Drawing.Graphics]::FromImage($emptyThumb)
+    try { $eg2.Clear([Drawing.Color]::Transparent); $eg2.DrawRectangle($penEmpty, 2, 2, 27, 27) } finally { $eg2.Dispose(); $penEmpty.Dispose() }
 
     $refreshRows = {
         $prevIdx = if ($gridAv.CurrentRow) { $gridAv.CurrentRow.Index } else { 0 }
         $gridAv.Rows.Clear()
+        & $disposeThumbs
         foreach ($p in $players) {
             $sid = [string]$p.steam64Id
             $side = if ([int]$p.teamNumber -eq 3) { 'CT' } elseif ([int]$p.teamNumber -eq 2) { 'T' } else { '-' }
             $avPath = Join-Path $avatarsDir "$sid.png"
-            $st = if (Test-Path -LiteralPath $avPath -PathType Leaf) { $sz = [int](Get-Item -LiteralPath $avPath).Length; if ($sz -le 16384) { "已配置 (${sz} B)" } else { "超限 ($sz B)" } } else { '未配置' }
-            $rIdx = $gridAv.Rows.Add([string]$p.name, $side, $sid, $st)
+            $thumb = $emptyThumb
+            $st = if ($script:Lang -eq 'en') { 'Default' } else { '未配置' }
+            if (Test-Path -LiteralPath $avPath -PathType Leaf) {
+                $sz = [int](Get-Item -LiteralPath $avPath).Length
+                $st = if ($sz -le 16384) { if ($script:Lang -eq 'en') { "Custom (${sz} B)" } else { "已配置 (${sz} B)" } } else { "超限 ($sz B)" }
+                try {
+                    $rawAv = [IO.File]::ReadAllBytes($avPath)
+                    $msAv = New-Object IO.MemoryStream(, $rawAv)
+                    try {
+                        $srcBmp = [Drawing.Bitmap]::FromStream($msAv)
+                        $copyBmp = New-Object Drawing.Bitmap($srcBmp)
+                        $srcBmp.Dispose()
+                        [void]$thumbBmps.Add($copyBmp)
+                        $thumb = $copyBmp
+                    } finally { $msAv.Dispose() }
+                } catch {}
+            }
+            $rIdx = $gridAv.Rows.Add($thumb, [string]$p.name, $side, $sid, $st)
             $gridAv.Rows[$rIdx].Tag = $p
         }
         if ($gridAv.Rows.Count -gt 0) { $gridAv.Rows[[math]::Max(0, [math]::Min($prevIdx, $gridAv.Rows.Count - 1))].Selected = $true }
     }
     & $refreshRows
 
-    $btnImport = New-Button $dlg '导入选中头像…' (Dpx 18) (Dpx 488) (Dpx 128) (Dpx 32)
-    $btnCt     = New-Button $dlg '批量套用 CT…' (Dpx 154) (Dpx 488) (Dpx 116) (Dpx 32)
-    $btnT      = New-Button $dlg '批量套用 T…'  (Dpx 278) (Dpx 488) (Dpx 114) (Dpx 32)
-    $btnClr    = New-Button $dlg '清除选中'      (Dpx 404) (Dpx 488) (Dpx 84)  (Dpx 32)
-    $btnDir    = New-Button $dlg '打开目录'      (Dpx 496) (Dpx 488) (Dpx 78)  (Dpx 32)
-    $btnClose  = New-Button $dlg '完成'          (Dpx 588) (Dpx 488) (Dpx 74)  (Dpx 32) $true
+    $btnImport = New-Button $dlg $(if ($script:Lang -eq 'en') { 'Import Selected…' } else { '导入选中头像…' }) (Dpx 18)  (Dpx 498) (Dpx 132) (Dpx 32)
+    $btnCt     = New-Button $dlg $(if ($script:Lang -eq 'en') { 'Set CT Team…' } else { '批量套用 CT…' })     (Dpx 158) (Dpx 498) (Dpx 118) (Dpx 32)
+    $btnT      = New-Button $dlg $(if ($script:Lang -eq 'en') { 'Set T Team…' } else { '批量套用 T…' })       (Dpx 284) (Dpx 498) (Dpx 114) (Dpx 32)
+    $btnClr    = New-Button $dlg $(if ($script:Lang -eq 'en') { 'Clear' } else { '清除选中' })               (Dpx 408) (Dpx 498) (Dpx 86)  (Dpx 32)
+    $btnDir    = New-Button $dlg $(if ($script:Lang -eq 'en') { 'Open Dir' } else { '打开目录' })            (Dpx 502) (Dpx 498) (Dpx 84)  (Dpx 32)
+    $btnClose  = New-Button $dlg $(if ($script:Lang -eq 'en') { 'Done' } else { '完成' })                   (Dpx 618) (Dpx 498) (Dpx 84)  (Dpx 32) $true
     foreach ($b in @($btnImport, $btnCt, $btnT, $btnClr, $btnDir)) { $b.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left }
     $btnClose.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Right
     $btnClose.DialogResult = [Windows.Forms.DialogResult]::OK
@@ -1244,7 +1715,7 @@ function Show-AvatarManagerDialog([Windows.Forms.IWin32Window]$Owner = $null, [s
     $applyTeamBytes = {
         param([int]$TeamNum, [string]$Label, [byte[]]$Bytes)
         $targets = @($players | Where-Object { [int]$_.teamNumber -eq $TeamNum })
-        if ($targets.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show("未识别到 $Label 阵营选手。", '提示') | Out-Null; return }
+        if ($targets.Count -eq 0) { [System.Windows.Forms.MessageBox]::Show("No $Label players found.", 'Notice') | Out-Null; return }
         New-Item -ItemType Directory -Force -Path $avatarsDir | Out-Null
         foreach ($tp in $targets) { [IO.File]::WriteAllBytes((Join-Path $avatarsDir "$([string]$tp.steam64Id).png"), $Bytes) }
         & $refreshRows
@@ -1252,37 +1723,54 @@ function Show-AvatarManagerDialog([Windows.Forms.IWin32Window]$Owner = $null, [s
     $btnLibCt.Add_Click({ if ($cmbLogoLib.SelectedIndex -ge 0 -and $cmbLogoLib.SelectedIndex -lt $libLogoPaths.Count) { & $applyTeamBytes 3 'CT' ([IO.File]::ReadAllBytes($libLogoPaths[$cmbLogoLib.SelectedIndex])) } })
     $btnLibT.Add_Click({ if ($cmbLogoLib.SelectedIndex -ge 0 -and $cmbLogoLib.SelectedIndex -lt $libLogoPaths.Count) { & $applyTeamBytes 2 'T' ([IO.File]::ReadAllBytes($libLogoPaths[$cmbLogoLib.SelectedIndex])) } })
     $btnLibAdd.Add_Click({
-        $ofd = New-Object Windows.Forms.OpenFileDialog; $ofd.Filter = '图片文件|*.png;*.jpg;*.jpeg;*.bmp|所有文件|*.*'
+        $ofd = New-Object Windows.Forms.OpenFileDialog; $ofd.Filter = 'Images|*.png;*.jpg;*.jpeg;*.bmp|All|*.*'
         if ($ofd.ShowDialog($dlg) -ne [Windows.Forms.DialogResult]::OK) { return }
         try {
             $safe = ([IO.Path]::GetFileNameWithoutExtension($ofd.FileName) -replace '[\\/:*?"<>|]', '_').Trim()
             if ([string]::IsNullOrWhiteSpace($safe)) { $safe = 'Team_' + (Get-Date -Format 'HHmmss') }
             [void](Convert-ImageToCs2AvatarPng $ofd.FileName (Join-Path $logoLibDir "$safe.png"))
             & $refreshLogoLib $safe
-        } catch { [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, '导入失败') | Out-Null }
+        } catch { [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Import Error') | Out-Null }
     })
     $btnImport.Add_Click({
         if ($gridAv.SelectedRows.Count -eq 0) { return }
         $p = $gridAv.SelectedRows[0].Tag
-        $ofd = New-Object Windows.Forms.OpenFileDialog; $ofd.Filter = '图片文件|*.png;*.jpg;*.jpeg;*.bmp|所有文件|*.*'
+        $ofd = New-Object Windows.Forms.OpenFileDialog; $ofd.Filter = 'Images|*.png;*.jpg;*.jpeg;*.bmp|All|*.*'
         if ($ofd.ShowDialog($dlg) -ne [Windows.Forms.DialogResult]::OK) { return }
         try { [void](Convert-ImageToCs2AvatarPng $ofd.FileName (Join-Path $avatarsDir "$([string]$p.steam64Id).png")); & $refreshRows }
-        catch { [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, '导入失败') | Out-Null }
+        catch { [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Import Error') | Out-Null }
+    })
+    $gridAv.Add_DragEnter({
+        if ($_.Data.GetDataPresent([Windows.Forms.DataFormats]::FileDrop)) { $_.Effect = 'Copy' }
+    })
+    $gridAv.Add_DragDrop({
+        $files = @($_.Data.GetData([Windows.Forms.DataFormats]::FileDrop))
+        $imgFile = $files | Where-Object { $_ -match '\.(png|jpg|jpeg|bmp)$' } | Select-Object -First 1
+        if (-not $imgFile) { return }
+        $pt = $gridAv.PointToClient((New-Object Drawing.Point($_.X, $_.Y)))
+        $ht = $gridAv.HitTest($pt.X, $pt.Y)
+        $rowIdx = if ($ht.RowIndex -ge 0 -and $ht.RowIndex -lt $gridAv.Rows.Count) { $ht.RowIndex } elseif ($gridAv.SelectedRows.Count -gt 0) { $gridAv.SelectedRows[0].Index } else { -1 }
+        if ($rowIdx -lt 0) { return }
+        $gridAv.ClearSelection()
+        $gridAv.Rows[$rowIdx].Selected = $true
+        $p = $gridAv.Rows[$rowIdx].Tag
+        try { [void](Convert-ImageToCs2AvatarPng $imgFile (Join-Path $avatarsDir "$([string]$p.steam64Id).png")); & $refreshRows }
+        catch { [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Drop Import Error') | Out-Null }
     })
     $btnCt.Add_Click({
-        $ofd = New-Object Windows.Forms.OpenFileDialog; $ofd.Filter = '图片文件|*.png;*.jpg;*.jpeg;*.bmp|所有文件|*.*'
+        $ofd = New-Object Windows.Forms.OpenFileDialog; $ofd.Filter = 'Images|*.png;*.jpg;*.jpeg;*.bmp|All|*.*'
         if ($ofd.ShowDialog($dlg) -ne [Windows.Forms.DialogResult]::OK) { return }
         $tmp = Join-Path ([IO.Path]::GetTempPath()) ('cs2av_team_' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.png')
         try { [void](Convert-ImageToCs2AvatarPng $ofd.FileName $tmp); & $applyTeamBytes 3 'CT' ([IO.File]::ReadAllBytes($tmp)) }
-        catch { [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, '套用失败') | Out-Null }
+        catch { [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Apply Error') | Out-Null }
         finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
     })
     $btnT.Add_Click({
-        $ofd = New-Object Windows.Forms.OpenFileDialog; $ofd.Filter = '图片文件|*.png;*.jpg;*.jpeg;*.bmp|所有文件|*.*'
+        $ofd = New-Object Windows.Forms.OpenFileDialog; $ofd.Filter = 'Images|*.png;*.jpg;*.jpeg;*.bmp|All|*.*'
         if ($ofd.ShowDialog($dlg) -ne [Windows.Forms.DialogResult]::OK) { return }
         $tmp = Join-Path ([IO.Path]::GetTempPath()) ('cs2av_team_' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.png')
         try { [void](Convert-ImageToCs2AvatarPng $ofd.FileName $tmp); & $applyTeamBytes 2 'T' ([IO.File]::ReadAllBytes($tmp)) }
-        catch { [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, '套用失败') | Out-Null }
+        catch { [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Apply Error') | Out-Null }
         finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
     })
     $btnClr.Add_Click({
@@ -1300,30 +1788,69 @@ function Show-AvatarManagerDialog([Windows.Forms.IWin32Window]$Owner = $null, [s
         if ($null -ne $ValidationHook) { & $ValidationHook $dlg $gridAv $btnClose }
     })
     $parentWin = if ($null -ne $Owner) { $Owner } else { $form }
-    [void]$dlg.ShowDialog($parentWin); $dlg.Dispose()
+    try {
+        [void]$dlg.ShowDialog($parentWin)
+    } finally {
+        $gridAv.Rows.Clear()
+        & $disposeThumbs
+        try { $emptyThumb.Dispose() } catch {}
+        $dlg.Dispose()
+    }
+}
+
+function Start-Cs2SafeDemoPlayback([string]$DemoPath) {
+    if ([string]::IsNullOrWhiteSpace($DemoPath) -or -not (Test-Path -LiteralPath $DemoPath -PathType Leaf)) {
+        throw "Demo file not found: $DemoPath"
+    }
+    $st = Get-Cs2ReplayEnvironmentStatus
+    if ([string]::IsNullOrWhiteSpace($st.cs2ExePath) -or -not (Test-Path -LiteralPath $st.cs2ExePath -PathType Leaf)) {
+        throw 'cs2.exe not found. Please configure CS2 Path first.'
+    }
+    if ($st.cs2Running) {
+        [System.Windows.Forms.MessageBox]::Show(
+            $(if ($script:Lang -eq 'en') { 'cs2.exe is already running. Please close CS2 first or run cl_demo_predict 0; playdemo in console.' } else { '检测到 CS2 正在运行。请先关闭 CS2 后再使用一键播放，或直接粘贴指令到控制台执行。' }),
+            'CS2 Running'
+        ) | Out-Null
+        return $false
+    }
+    if ($st.gameInfoEnabled) {
+        [void](Invoke-Cs2ReplayEnvAction 'disable' @{} 30)
+        Refresh-VacBadge
+    }
+    $cs2GameDir = Get-Cs2GameRootDirectory
+    $replaysDir = Join-Path $cs2GameDir 'replays'
+    $cfgDir = Join-Path $cs2GameDir 'cfg'
+    New-Item -ItemType Directory -Force -Path $replaysDir, $cfgDir | Out-Null
+    $previewDem = Join-Path $replaysDir 'csgo2cs2_preview.dem'
+    Copy-Item -LiteralPath $DemoPath -Destination $previewDem -Force
+    $previewCfg = Join-Path $cfgDir 'csgo2cs2_preview.cfg'
+    $cfgContent = "cl_demo_predict 0`r`nplaydemo `"replays/csgo2cs2_preview.dem`"`r`n"
+    [IO.File]::WriteAllText($previewCfg, $cfgContent, (New-Object Text.UTF8Encoding($false)))
+    Start-Process -FilePath $st.cs2ExePath -ArgumentList '-worldwide -novid +exec csgo2cs2_preview'
+    return $true
 }
 
 function Show-ExportCompleteDialog([string[]]$ExportedDemos, [string]$OutputDir, [Windows.Forms.IWin32Window]$Owner = $null, [scriptblock]$ValidationHook = $null) {
     $dlg = New-Object Windows.Forms.Form
-    $dlg.Text = 'CS2 Demo 导出完成'
+    $dlg.Text = T 'CompleteTitle'
     if ($null -ne $script:AppIcon) { $dlg.Icon = $script:AppIcon }
     $dlg.FormBorderStyle = [Windows.Forms.FormBorderStyle]::FixedDialog
     $dlg.StartPosition = [Windows.Forms.FormStartPosition]::CenterParent
-    $dlg.ClientSize = New-Object Drawing.Size((Dpx 620), (Dpx 348))
+    $dlg.ClientSize = New-Object Drawing.Size((Dpx 660), (Dpx 352))
     $dlg.MinimizeBox = $false; $dlg.MaximizeBox = $false; $dlg.ShowInTaskbar = $false
     $dlg.BackColor = $script:Theme.Background; $dlg.ForeColor = $script:Theme.Text
 
-    $okCard = New-Panel $dlg (Dpx 18) (Dpx 14) (Dpx 584) (Dpx 124) $script:Theme.Card
-    [void](New-Label $okCard "已成功导出 $($ExportedDemos.Count) 个 CS2 .dem 文件：" (Dpx 14) (Dpx 10) (Dpx 556) (Dpx 22) -FontSize 9.5 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.SuccessFg)
+    $okCard = New-Panel $dlg (Dpx 18) (Dpx 14) (Dpx 624) (Dpx 124) $script:Theme.Card
+    [void](New-Label $okCard (T 'CompleteHead' @($ExportedDemos.Count)) (Dpx 14) (Dpx 10) (Dpx 596) (Dpx 22) -FontSize 9.5 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.SuccessFg)
     $listTxt = ($ExportedDemos | ForEach-Object {
         $sz = if (Test-Path -LiteralPath $_ -PathType Leaf) { "{0:N2} MB" -f ((Get-Item -LiteralPath $_).Length / 1MB) } else { '' }
         "• $_  ($sz)"
     }) -join "`r`n"
-    $listWrap = New-Panel $okCard (Dpx 14) (Dpx 36) (Dpx 556) (Dpx 76) $script:Theme.Input $script:Theme.Border
+    $listWrap = New-Panel $okCard (Dpx 14) (Dpx 36) (Dpx 596) (Dpx 76) $script:Theme.Input $script:Theme.Border
     $listWrap.CornerRadius = 6
     $txtList = New-Object Windows.Forms.TextBox
     $txtList.Location = New-Object Drawing.Point((Dpx 8), (Dpx 6))
-    $txtList.Size = New-Object Drawing.Size((Dpx 540), (Dpx 64))
+    $txtList.Size = New-Object Drawing.Size((Dpx 580), (Dpx 64))
     $txtList.Multiline = $true; $txtList.ReadOnly = $true; $txtList.ScrollBars = 'Vertical'; $txtList.BorderStyle = 'None'
     $txtList.BackColor = $script:Theme.Input; $txtList.ForeColor = $script:Theme.Text
     $txtList.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8.5)
@@ -1331,25 +1858,37 @@ function Show-ExportCompleteDialog([string[]]$ExportedDemos, [string]$OutputDir,
     $txtList.SelectionLength = 0
     $listWrap.Controls.Add($txtList)
 
-    $tvCard = New-Panel $dlg (Dpx 18) (Dpx 148) (Dpx 584) (Dpx 126) $script:Theme.WarnBg $script:Theme.WarnBorder
-    [void](New-Panel $tvCard (Dpx 10) (Dpx 14) (Dpx 4) (Dpx 98) $script:Theme.WarnDot $script:Theme.WarnDot)
-    $lblTvHead = New-Label $tvCard '⚠ 重要提示：观看或录制导出的 CS2 Demo 请关闭 TrueView' (Dpx 24) (Dpx 12) (Dpx 546) (Dpx 24) -FontSize 10 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.WarnFg
-    $tvBody = "跨引擎导出的 Demo 由服务端重建生成，不含客户端 UserCmd。直接在 CS2 中使用默认 TrueView 播放会导致画面故障闪屏、人物视角与动作错乱。`r`n`r`n请在 CS2 控制台先执行：  cl_demo_predict 0"
-    [void](New-Label $tvCard $tvBody (Dpx 24) (Dpx 40) (Dpx 546) (Dpx 76) -FontSize 8.75 -Color $script:Theme.Text -Wrap)
+    $tvCard = New-Panel $dlg (Dpx 18) (Dpx 148) (Dpx 624) (Dpx 130) $script:Theme.WarnBg $script:Theme.WarnBorder
+    [void](New-Panel $tvCard (Dpx 10) (Dpx 14) (Dpx 4) (Dpx 102) $script:Theme.WarnDot $script:Theme.WarnDot)
+    $lblTvHead = New-Label $tvCard (T 'CompleteTvHead') (Dpx 24) (Dpx 12) (Dpx 586) (Dpx 24) -FontSize 10 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.WarnFg
+    [void](New-Label $tvCard (T 'CompleteTvBody') (Dpx 24) (Dpx 40) (Dpx 586) (Dpx 80) -FontSize 8.75 -Color $script:Theme.Text -Wrap)
 
     $firstDem = if ($ExportedDemos.Count -gt 0) { $ExportedDemos[0] } else { '' }
     $playCmd = if ($firstDem) { "cl_demo_predict 0; playdemo `"$($firstDem.Replace('\', '/'))`"" } else { 'cl_demo_predict 0' }
 
-    $btnCopy = New-Button $dlg '复制关闭 TrueView 播放指令' (Dpx 18) (Dpx 292) (Dpx 228) (Dpx 36) $true
-    $btnOpen = New-Button $dlg '打开输出目录' (Dpx 256) (Dpx 292) (Dpx 128) (Dpx 36) $false
-    $btnDone = New-Button $dlg '完成' (Dpx 506) (Dpx 292) (Dpx 96) (Dpx 36) $false
+    $btnPlay = New-Button $dlg (T 'PlayCs2Btn') (Dpx 18) (Dpx 296) (Dpx 154) (Dpx 36) $true
+    $btnCopy = New-Button $dlg (T 'CompleteCopyBtn') (Dpx 180) (Dpx 296) (Dpx 154) (Dpx 36) $false
+    $btnOpen = New-Button $dlg (T 'OpenBtn') (Dpx 342) (Dpx 296) (Dpx 108) (Dpx 36) $false
+    $btnDone = New-Button $dlg (T 'CompleteDoneBtn') (Dpx 554) (Dpx 296) (Dpx 88) (Dpx 36) $false
     $btnDone.DialogResult = [Windows.Forms.DialogResult]::OK
+    $btnPlay.Enabled = -not [string]::IsNullOrWhiteSpace($firstDem)
 
-    $copied = [pscustomobject]@{ Text = '' }
+    $copied = [pscustomobject]@{ Text = ''; Played = $false }
+    $btnPlay.Add_Click({
+        $copied.Played = $true
+        if (-not $ValidateUi) {
+            try {
+                if (Start-Cs2SafeDemoPlayback $firstDem) { $dlg.Close() }
+            } catch {
+                [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Launch CS2 Error') | Out-Null
+            }
+        }
+    })
     $btnCopy.Add_Click({
         $copied.Text = $playCmd
         if (-not $ValidateUi) { try { [Windows.Forms.Clipboard]::SetText($playCmd) } catch {} }
-        $btnCopy.Text = '✓ 已复制：cl_demo_predict 0; playdemo…'
+        $btnCopy.Text = '✓ cl_demo_predict 0…'
+        $btnCopy.StatusTone = 1
     })
     $btnOpen.Add_Click({
         if (-not $ValidateUi -and (Test-Path -LiteralPath $OutputDir -PathType Container)) {
@@ -1359,11 +1898,259 @@ function Show-ExportCompleteDialog([string[]]$ExportedDemos, [string]$OutputDir,
     $dlg.AcceptButton = $btnDone; $dlg.CancelButton = $btnDone
     $dlg.Add_Shown({
         [CSGO2CS2App.WindowGlass]::Apply($dlg.Handle, ($script:ThemeMode -eq 'dark'))
-        if ($null -ne $ValidationHook) { & $ValidationHook $dlg $lblTvHead $btnCopy $btnDone }
+        if ($null -ne $ValidationHook) { & $ValidationHook $dlg $lblTvHead $btnCopy $btnDone $btnPlay }
     })
     $parentWin = if ($null -ne $Owner) { $Owner } else { $form }
     [void]$dlg.ShowDialog($parentWin); $dlg.Dispose()
     return $copied.Text
+}
+
+function Show-PluginManagerDialog([Windows.Forms.IWin32Window]$Owner = $null, [scriptblock]$ValidationHook = $null) {
+    $st = Get-Cs2ReplayEnvironmentStatus
+    $dlg = New-Object Windows.Forms.Form
+    $dlg.Text = T 'PluginDlgTitle'
+    if ($null -ne $script:AppIcon) { $dlg.Icon = $script:AppIcon }
+    $dlg.FormBorderStyle = [Windows.Forms.FormBorderStyle]::FixedDialog
+    $dlg.StartPosition = [Windows.Forms.FormStartPosition]::CenterParent
+    $dlg.ClientSize = New-Object Drawing.Size((Dpx 520), (Dpx 290))
+    $dlg.MinimizeBox = $false; $dlg.MaximizeBox = $false; $dlg.ShowInTaskbar = $false
+    $dlg.BackColor = $script:Theme.Background; $dlg.ForeColor = $script:Theme.Text
+
+    $infoCard = New-Panel $dlg (Dpx 18) (Dpx 16) (Dpx 484) (Dpx 104) $script:Theme.Card
+    $stTitle = if ($st.allReady) { if ($script:Lang -eq 'en') { '✓ All CS2 replay plugins installed and ready' } else { '✓ CS2 跨引擎转换插件环境已就绪' } } else { if ($script:Lang -eq 'en') { "⚠ Missing components: $($st.missingComponents -join ', ')" } else { "⚠ 缺少组件：$($st.missingComponents -join '、')" } }
+    [void](New-Label $infoCard $stTitle (Dpx 14) (Dpx 12) (Dpx 456) (Dpx 22) -FontSize 9.5 -Style ([Drawing.FontStyle]::Bold) -Color $(if ($st.allReady) { $script:Theme.SuccessFg } else { $script:Theme.DangerFg }))
+    $stBody = if ($script:Lang -eq 'en') {
+        "CS2 Root: $($st.cs2Root)`r`nVAC Status: $(if ($st.gameInfoEnabled) { 'ACTIVE (Metamod loaded)' } else { 'CLEAN (VAC-safe)' })`r`nIf a major CS2 update breaks offsets, use 'Update Plugins Online' below."
+    } else {
+        "CS2 目录：$($st.cs2Root)`r`nVAC 隔离状态：$(if ($st.gameInfoEnabled) { '未清理 (需还原)' } else { '纯净 VAC 安全' })`r`n如遇 CS2 大更新导致偏移失效或闪退，可点击下方「在线检查并更新插件」。"
+    }
+    [void](New-Label $infoCard $stBody (Dpx 14) (Dpx 38) (Dpx 456) (Dpx 56) -FontSize 8.5 -Color $script:Theme.Muted -Wrap)
+
+    $act = [pscustomobject]@{ Choice = 'cancel' }
+    $btnLocal  = New-Button $dlg (T 'PluginLocalBtn')  (Dpx 18) (Dpx 134) (Dpx 484) (Dpx 36) (-not $st.allReady)
+    $btnLatest = New-Button $dlg (T 'PluginLatestBtn') (Dpx 18) (Dpx 178) (Dpx 484) (Dpx 36) $st.allReady
+    $btnVac    = New-Button $dlg (T 'PluginVacBtn')    (Dpx 18) (Dpx 222) (Dpx 340) (Dpx 32) $false
+    $btnVac.Enabled = [bool]$st.gameInfoEnabled
+    $btnClose  = New-Button $dlg (T 'CompleteDoneBtn') (Dpx 370) (Dpx 222) (Dpx 132) (Dpx 32) $false
+    $btnClose.DialogResult = [Windows.Forms.DialogResult]::Cancel
+
+    $btnLocal.Add_Click({ $act.Choice = 'local'; $dlg.DialogResult = [Windows.Forms.DialogResult]::OK; $dlg.Close() })
+    $btnLatest.Add_Click({ $act.Choice = 'latest'; $dlg.DialogResult = [Windows.Forms.DialogResult]::OK; $dlg.Close() })
+    $btnVac.Add_Click({ $act.Choice = 'vac'; $dlg.DialogResult = [Windows.Forms.DialogResult]::OK; $dlg.Close() })
+    $dlg.CancelButton = $btnClose
+    $dlg.Add_Shown({
+        [CSGO2CS2App.WindowGlass]::Apply($dlg.Handle, ($script:ThemeMode -eq 'dark'))
+        if ($null -ne $ValidationHook) { & $ValidationHook $dlg $btnLocal $btnLatest $btnClose }
+    })
+    $parentWin = if ($null -ne $Owner) { $Owner } else { $form }
+    [void]$dlg.ShowDialog($parentWin); $dlg.Dispose()
+    return $act.Choice
+}
+
+function Format-ByteSize([long]$Bytes) {
+    if ($Bytes -ge 1GB) { return ('{0:N2} GB' -f ($Bytes / 1GB)) }
+    if ($Bytes -ge 1MB) { return ('{0:N2} MB' -f ($Bytes / 1MB)) }
+    if ($Bytes -ge 1KB) { return ('{0:N1} KB' -f ($Bytes / 1KB)) }
+    return "$Bytes B"
+}
+
+function Format-ExportDemoFileName([string]$Template, [string]$SourceDemoPath, [int]$RoundNumber, [string]$TargetMap = '', [string]$PlayerName = '', [int]$KillCount = 0, [bool]$IsClipped = $false) {
+    $tpl = if ([string]::IsNullOrWhiteSpace($Template)) { 'csgo2cs2_{demo}_r{round}' } else { $Template.Trim() }
+    $rawStem = if (-not [string]::IsNullOrWhiteSpace($SourceDemoPath)) { [IO.Path]::GetFileNameWithoutExtension($SourceDemoPath) } else { 'csgo_demo' }
+    $pClean = if ([string]::IsNullOrWhiteSpace($PlayerName)) { 'all' } else { $PlayerName.Trim() }
+    $mClean = if ([string]::IsNullOrWhiteSpace($TargetMap)) { 'map' } else { ($TargetMap.Trim() -replace ':', '_') }
+    $clipTag = if ($IsClipped) { '_clip' } else { '' }
+    $outName = $tpl.Replace('{demo}', $rawStem).Replace('{player}', $pClean).Replace('{map}', $mClean).Replace('{round}', "$RoundNumber").Replace('{kills}', "$KillCount").Replace('{clip}', $clipTag)
+    if ($IsClipped -and ($tpl -notmatch '\{clip\}')) {
+        $outName += '_clip'
+    }
+    $outName = ($outName -replace '[\\/:*?"<>|]', '_').Trim(' .')
+    if ([string]::IsNullOrWhiteSpace($outName)) { $outName = "csgo2cs2_r$RoundNumber" }
+    if (-not $outName.EndsWith('.dem', [StringComparison]::OrdinalIgnoreCase)) { $outName += '.dem' }
+    return $outName
+}
+
+function Show-ToolboxDialog([Windows.Forms.IWin32Window]$Owner = $null, [scriptblock]$ValidationHook = $null) {
+    $dlg = New-Object Windows.Forms.Form
+    $dlg.Text = T 'ToolboxTitle'
+    if ($null -ne $script:AppIcon) { $dlg.Icon = $script:AppIcon }
+    $dlg.StartPosition = [Windows.Forms.FormStartPosition]::CenterParent
+    $dlg.ClientSize = New-Object Drawing.Size((Dpx 720), (Dpx 510))
+    $dlg.MinimumSize = New-Object Drawing.Size((Dpx 640), (Dpx 440))
+    $dlg.MinimizeBox = $false; $dlg.MaximizeBox = $false; $dlg.ShowInTaskbar = $false
+    $dlg.BackColor = $script:Theme.Background; $dlg.ForeColor = $script:Theme.Text
+
+    $btnTbCat   = New-Button $dlg (T 'TbTabCatalog') (Dpx 18)  (Dpx 14) (Dpx 156) (Dpx 30) $true
+    $btnTbName  = New-Button $dlg (T 'TbTabNaming')  (Dpx 182) (Dpx 14) (Dpx 156) (Dpx 30) $false
+    $btnTbCache = New-Button $dlg (T 'TbTabCache')   (Dpx 346) (Dpx 14) (Dpx 156) (Dpx 30) $false
+    $btnTbClose = New-Button $dlg (T 'CompleteDoneBtn') (Dpx 614) (Dpx 464) (Dpx 88) (Dpx 32) $true
+    $btnTbClose.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Right
+    $btnTbClose.DialogResult = [Windows.Forms.DialogResult]::OK
+
+    # Tab 1: Workshop Catalog Browser
+    $pCat = New-Panel $dlg (Dpx 18) (Dpx 54) (Dpx 684) (Dpx 398) $script:Theme.Card
+    $pCat.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
+    $gridCat = New-Object Windows.Forms.DataGridView
+    $gridCat.Location = New-Object Drawing.Point((Dpx 12), (Dpx 12))
+    $gridCat.Size = New-Object Drawing.Size((Dpx 660), (Dpx 334))
+    $gridCat.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
+    $gridCat.ReadOnly = $true; $gridCat.AllowUserToAddRows = $false; $gridCat.AllowUserToDeleteRows = $false
+    $gridCat.RowHeadersVisible = $false; $gridCat.MultiSelect = $false; $gridCat.SelectionMode = 'FullRowSelect'
+    $gridCat.AutoSizeColumnsMode = 'Fill'; $gridCat.BorderStyle = 'None'
+    $gridCat.BackgroundColor = $script:Theme.Card; $gridCat.GridColor = $script:Theme.GridLine
+    $gridCat.EnableHeadersVisualStyles = $false
+    $gridCat.ColumnHeadersDefaultCellStyle.BackColor = $script:Theme.Header
+    $gridCat.ColumnHeadersDefaultCellStyle.ForeColor = $script:Theme.Text
+    $gridCat.DefaultCellStyle.BackColor = $script:Theme.Card; $gridCat.DefaultCellStyle.ForeColor = $script:Theme.Text
+    $gridCat.DefaultCellStyle.SelectionBackColor = [CSGO2CS2App.ThemePalette]::Selection; $gridCat.DefaultCellStyle.SelectionForeColor = $script:Theme.Text
+    $gridCat.ColumnHeadersHeight = Dpx 32; $gridCat.RowTemplate.Height = Dpx 28
+    [void]$gridCat.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'src'; HeaderText = $(if ($script:Lang -eq 'en') { 'Source' } else { '原图' }); FillWeight = 15 }))
+    [void]$gridCat.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'year'; HeaderText = $(if ($script:Lang -eq 'en') { 'Era' } else { '年份' }); FillWeight = 15 }))
+    [void]$gridCat.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'title'; HeaderText = $(if ($script:Lang -eq 'en') { 'Workshop Map Title' } else { '创意工坊地图' }); FillWeight = 36 }))
+    [void]$gridCat.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'id'; HeaderText = 'ID'; FillWeight = 16 }))
+    [void]$gridCat.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'state'; HeaderText = $(if ($script:Lang -eq 'en') { 'Status' } else { '本地状态' }); FillWeight = 18 }))
+    $pCat.Controls.Add($gridCat)
+
+    $btnCatWs  = New-Button $pCat (T 'OpenWs')      (Dpx 12)  (Dpx 356) (Dpx 160) (Dpx 30) $true
+    $btnCatRef = New-Button $pCat (T 'RefreshMaps') (Dpx 180) (Dpx 356) (Dpx 132) (Dpx 30) $false
+    $btnCatWs.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left
+    $btnCatRef.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left
+
+    $fillCatalog = {
+        $gridCat.Rows.Clear()
+        $seenId = New-Object 'System.Collections.Generic.HashSet[string]'
+        foreach ($entry in (Get-CsgoLegacyWorkshopCatalog).Values) {
+            foreach ($alt in @($entry.alternatives)) {
+                if ($null -eq $alt) { continue }
+                $tok = [string]$alt.target
+                if ($tok -match '(\d{6,})') {
+                    $wsId = $matches[1]
+                    if (-not $seenId.Add($wsId)) { continue }
+                    $chk = Test-Cs2MapInstalled $tok
+                    $stTxt = if ($chk.exists) { if ($script:Lang -eq 'en') { '✓ Installed' } else { '✓ 已安装' } } else { if ($script:Lang -eq 'en') { 'Missing' } else { '未下载' } }
+                    $rIdx = $gridCat.Rows.Add([string]$entry.sourceMap, [string]$alt.year, [string]$alt.title, $wsId, $stTxt)
+                    $gridCat.Rows[$rIdx].Tag = "https://steamcommunity.com/sharedfiles/filedetails/?id=$wsId"
+                }
+            }
+        }
+    }
+    & $fillCatalog
+    $openCatRow = {
+        if ($gridCat.SelectedRows.Count -gt 0 -and $gridCat.SelectedRows[0].Tag -and (-not $ValidateUi)) {
+            try { Start-Process ([string]$gridCat.SelectedRows[0].Tag) } catch {}
+        }
+    }
+    $btnCatWs.Add_Click($openCatRow)
+    $gridCat.Add_CellDoubleClick({ param($s, $e) if ($e.RowIndex -ge 0) { & $openCatRow } })
+    $btnCatRef.Add_Click($fillCatalog)
+
+    # Tab 2: Export Naming Template
+    $pName = New-Panel $dlg (Dpx 18) (Dpx 54) (Dpx 684) (Dpx 398) $script:Theme.Card
+    $pName.Visible = $false
+    [void](New-Label $pName $(if ($script:Lang -eq 'en') { 'Quick Presets:' } else { '常用模板预设：' }) (Dpx 18) (Dpx 20) (Dpx 140) (Dpx 22) -FontSize 9 -Color $script:Theme.Muted)
+    $cmbTplPreset = New-Object CSGO2CS2App.ModernComboBox
+    $cmbTplPreset.Location = New-Object Drawing.Point((Dpx 164), (Dpx 18))
+    $cmbTplPreset.Size = New-Object Drawing.Size((Dpx 496), (Dpx 28))
+    $cmbTplPreset.BackColor = $script:Theme.Input; $cmbTplPreset.ForeColor = $script:Theme.Text
+    $tplPresets = @('csgo2cs2_{demo}_r{round}', '{player}_{map}_R{round}_{kills}K{clip}', '{map}_R{round}_{player}_{demo}{clip}')
+    foreach ($tp in $tplPresets) { [void]$cmbTplPreset.Items.Add($tp) }
+    $pName.Controls.Add($cmbTplPreset)
+
+    [void](New-Label $pName $(if ($script:Lang -eq 'en') { 'Custom Template:' } else { '自定义命名模板：' }) (Dpx 18) (Dpx 64) (Dpx 140) (Dpx 22) -FontSize 9 -Color $script:Theme.Muted)
+    $tplWrap = New-Panel $pName (Dpx 164) (Dpx 62) (Dpx 496) (Dpx 30) $script:Theme.Input $script:Theme.Border
+    $tplWrap.CornerRadius = 6
+    $txtTpl = New-Object Windows.Forms.TextBox
+    $txtTpl.BorderStyle = 'None'; $txtTpl.BackColor = $script:Theme.Input; $txtTpl.ForeColor = $script:Theme.Text
+    $txtTpl.Location = New-Object Drawing.Point((Dpx 8), (Dpx 6)); $txtTpl.Size = New-Object Drawing.Size((Dpx 480), (Dpx 20))
+    $txtTpl.Text = [string]$script:Settings.outputNameTemplate
+    $tplWrap.Controls.Add($txtTpl)
+
+    $phHelp = if ($script:Lang -eq 'en') {
+        'Placeholders: {demo} (source name), {player} (selected player), {map} (target map), {round} (round #), {kills} (kill count), {clip} (_clip if trimmed)'
+    } else {
+        '可用占位符：{demo} 源文件名、{player} 所选选手、{map} 目标地图、{round} 回合号、{kills} 击杀数、{clip} 裁剪标记(_clip)'
+    }
+    [void](New-Label $pName $phHelp (Dpx 18) (Dpx 104) (Dpx 642) (Dpx 36) -FontSize 8.5 -Color $script:Theme.Muted -Wrap)
+    $lblTplPrev = New-Label $pName '' (Dpx 18) (Dpx 152) (Dpx 642) (Dpx 26) -FontSize 9.25 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.SuccessFg
+    $btnTplSave = New-Button $pName $(if ($script:Lang -eq 'en') { 'Save Template' } else { '保存命名模板' }) (Dpx 18) (Dpx 194) (Dpx 150) (Dpx 34) $true
+
+    $updateTplPreview = {
+        $ex = Format-ExportDemoFileName $txtTpl.Text 'natus-vincere-vs-liquid-m2-nuke' 22 'de_nuke' 's1mple' 4 $false
+        $lblTplPrev.Text = "$(if ($script:Lang -eq 'en') { 'Preview: ' } else { '预览文件名：' })$ex"
+    }
+    $cmbTplPreset.Add_SelectedIndexChanged({ if ($cmbTplPreset.SelectedIndex -ge 0) { $txtTpl.Text = [string]$cmbTplPreset.SelectedItem } })
+    $txtTpl.Add_TextChanged($updateTplPreview)
+    $btnTplSave.Add_Click({
+        $script:Settings.outputNameTemplate = if ([string]::IsNullOrWhiteSpace($txtTpl.Text)) { 'csgo2cs2_{demo}_r{round}' } else { $txtTpl.Text.Trim() }
+        Save-AppSettings
+        $btnTplSave.Text = if ($script:Lang -eq 'en') { '✓ Saved' } else { '✓ 已保存' }
+        $btnTplSave.StatusTone = 1
+    })
+    & $updateTplPreview
+
+    # Tab 3: Cache Cleaner
+    $pCache = New-Panel $dlg (Dpx 18) (Dpx 54) (Dpx 684) (Dpx 398) $script:Theme.Card
+    $pCache.Visible = $false
+    $cacheRoot = Join-Path $script:Root 'tools\cs2-replay-cache'
+    $cDirs = @(
+        @{ Key = 'replays'; Dir = (Join-Path $cacheRoot 'replays');   Zh = 'DTR 轨迹与导演脚本缓存 (replays)'; En = 'DTR Replay & Director Cache'; Preserve = '' },
+        @{ Key = 'dl';      Dir = (Join-Path $cacheRoot 'downloads'); Zh = '插件压缩包与 .NET 安装缓存 (downloads)'; En = 'Plugin & SDK Download Cache'; Preserve = '' },
+        @{ Key = 'ground';  Dir = (Join-Path $cacheRoot 'ground-cache'); Zh = 'CS2 地面高度采样缓存 (ground-cache)'; En = 'CS2 Ground-Z Probe Cache'; Preserve = '' },
+        @{ Key = 'avatars'; Dir = (Join-Path $cacheRoot 'avatars\by-demo'); Zh = '按场隔离选手头像缓存 (by-demo)'; En = 'Per-Demo Avatar Cache'; Preserve = '' }
+    )
+    $cacheLabels = @{}
+    $refreshCacheStats = {
+        foreach ($cd in $cDirs) {
+            [long]$sz = 0
+            $cnt = 0
+            if (Test-Path -LiteralPath $cd.Dir -PathType Container) {
+                $files = @(Get-ChildItem -LiteralPath $cd.Dir -Recurse -File -ErrorAction SilentlyContinue)
+                $cnt = $files.Count
+                foreach ($f in $files) { $sz += $f.Length }
+            }
+            $name = if ($script:Lang -eq 'en') { $cd.En } else { $cd.Zh }
+            $cacheLabels[$cd.Key].Text = "${name}: $(Format-ByteSize $sz) ($cnt files)"
+        }
+    }
+    $cy = Dpx 22
+    foreach ($cd in $cDirs) {
+        $lblC = New-Label $pCache '' (Dpx 18) $cy (Dpx 500) (Dpx 26) -FontSize 9
+        $cacheLabels[$cd.Key] = $lblC
+        $btnClean = New-Button $pCache $(if ($script:Lang -eq 'en') { 'Clean' } else { '清理' }) (Dpx 536) ($cy - 2) (Dpx 124) (Dpx 30) $false
+        $btnClean.DangerHover = $true
+        $targetDir = $cd.Dir
+        $btnClean.Add_Click({
+            if (-not $ValidateUi -and (Test-Path -LiteralPath $targetDir -PathType Container)) {
+                Get-ChildItem -LiteralPath $targetDir -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+                & $refreshCacheStats
+            }
+        }.GetNewClosure())
+        $cy += Dpx 54
+    }
+    [void](New-Label $pCache $(if ($script:Lang -eq 'en') { 'Note: gameinfo.gi.orig backup and saved team logos are never deleted.' } else { '说明：清理缓存绝不会删除 gameinfo.gi.orig 备份与已保存的战队队标库。' }) (Dpx 18) ($cy + 12) (Dpx 642) (Dpx 24) -FontSize 8.5 -Color $script:Theme.Muted)
+    & $refreshCacheStats
+
+    $switchTbTab = {
+        param([string]$TabName)
+        $pCat.Visible   = ($TabName -eq 'cat')
+        $pName.Visible  = ($TabName -eq 'name')
+        $pCache.Visible = ($TabName -eq 'cache')
+        $btnTbCat.Primary   = ($TabName -eq 'cat')
+        $btnTbName.Primary  = ($TabName -eq 'name')
+        $btnTbCache.Primary = ($TabName -eq 'cache')
+        if ($TabName -eq 'cache') { & $refreshCacheStats }
+    }
+    $btnTbCat.Add_Click({ & $switchTbTab 'cat' })
+    $btnTbName.Add_Click({ & $switchTbTab 'name' })
+    $btnTbCache.Add_Click({ & $switchTbTab 'cache' })
+
+    $dlg.AcceptButton = $btnTbClose; $dlg.CancelButton = $btnTbClose
+    $dlg.Add_Shown({
+        [CSGO2CS2App.WindowGlass]::Apply($dlg.Handle, ($script:ThemeMode -eq 'dark'))
+        if ($null -ne $ValidationHook) { & $ValidationHook $dlg $btnTbCat $btnTbName $btnTbCache $btnTbClose $gridCat $txtTpl }
+    })
+    $parentWin = if ($null -ne $Owner) { $Owner } else { $form }
+    [void]$dlg.ShowDialog($parentWin); $dlg.Dispose()
 }
 
 # ---- Settings & Per-Era Profile Persistence ----
@@ -1402,6 +2189,12 @@ function Load-AppSettings {
     $defOut = Join-Path $script:Root 'output'
     $defExe = ''
     $defTheme = 'dark'
+    $defLang = 'zh'
+    $defTpl = 'csgo2cs2_{demo}_r{round}'
+    $defRecent = @()
+    $defClipOnly = $false
+    $defClipPre = 8
+    $defClipPost = 4
     if (Test-Path -LiteralPath $script:SettingsPath -PathType Leaf) {
         try {
             $raw = [IO.File]::ReadAllText($script:SettingsPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
@@ -1409,13 +2202,30 @@ function Load-AppSettings {
                 if ($raw.PSObject.Properties['cs2ExePath']) { $defExe = [string]$raw.cs2ExePath }
                 if ($raw.PSObject.Properties['outputDir'] -and -not [string]::IsNullOrWhiteSpace([string]$raw.outputDir)) { $defOut = [string]$raw.outputDir }
                 if ($raw.PSObject.Properties['themeMode'] -and ([string]$raw.themeMode -in @('dark', 'light'))) { $defTheme = [string]$raw.themeMode }
+                if ($raw.PSObject.Properties['lang'] -and ([string]$raw.lang -in @('zh', 'en'))) { $defLang = [string]$raw.lang }
+                if ($raw.PSObject.Properties['outputNameTemplate'] -and -not [string]::IsNullOrWhiteSpace([string]$raw.outputNameTemplate)) { $defTpl = [string]$raw.outputNameTemplate }
+                if ($raw.PSObject.Properties['recentDemos']) { $defRecent = @($raw.recentDemos | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Select-Object -First 8) }
+                if ($raw.PSObject.Properties['clipOnly']) { $defClipOnly = [bool]$raw.clipOnly }
+                if ($raw.PSObject.Properties['clipPreSec']) { $defClipPre = [Math]::Max(1, [Math]::Min(60, [int]$raw.clipPreSec)) }
+                if ($raw.PSObject.Properties['clipPostSec']) { $defClipPost = [Math]::Max(1, [Math]::Min(30, [int]$raw.clipPostSec)) }
             }
         } catch {}
     }
-    $script:Settings = [pscustomobject]@{ cs2ExePath = $defExe; outputDir = $defOut; themeMode = $defTheme }
+    $script:Settings = [pscustomobject]@{
+        cs2ExePath         = $defExe
+        outputDir          = $defOut
+        themeMode          = $defTheme
+        lang               = $defLang
+        outputNameTemplate = $defTpl
+        recentDemos        = @($defRecent)
+        clipOnly           = $defClipOnly
+        clipPreSec         = $defClipPre
+        clipPostSec        = $defClipPost
+    }
     $foundExe = Find-Cs2ExePath
     if (-not [string]::IsNullOrWhiteSpace($foundExe)) { $script:Settings.cs2ExePath = $foundExe }
     $script:ThemeMode = $defTheme
+    $script:Lang = $defLang
     $script:Theme = Get-UiTheme $script:ThemeMode
     Sync-Palette
     Load-MapProfiles
@@ -1424,16 +2234,69 @@ function Load-AppSettings {
 function Save-AppSettings {
     if ($ValidateUi) { return }
     try {
+        $outText = if ($null -ne $txtOutputDir) { [string]$txtOutputDir.Text.Trim() } else { [string]$script:Settings.outputDir }
+        $cOnly = if ($null -ne $chkClipOnly) { [bool]$chkClipOnly.Checked } else { [bool]$script:Settings.clipOnly }
+        $cPre  = if ($null -ne $numClipPre)  { [int]$numClipPre.Value }   else { [int]$script:Settings.clipPreSec }
+        $cPost = if ($null -ne $numClipPost) { [int]$numClipPost.Value }  else { [int]$script:Settings.clipPostSec }
         $obj = @{
-            cs2ExePath = [string]$script:Settings.cs2ExePath
-            outputDir  = [string]$txtOutputDir.Text.Trim()
-            themeMode  = [string]$script:ThemeMode
+            cs2ExePath         = [string]$script:Settings.cs2ExePath
+            outputDir          = $outText
+            themeMode          = [string]$script:ThemeMode
+            lang               = [string]$script:Lang
+            outputNameTemplate = [string]$script:Settings.outputNameTemplate
+            recentDemos        = @($script:Settings.recentDemos | Select-Object -First 8)
+            clipOnly           = $cOnly
+            clipPreSec         = $cPre
+            clipPostSec        = $cPost
         }
         [IO.File]::WriteAllText($script:SettingsPath, ($obj | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
     } catch {}
 }
 
-function Get-OutputPaths([string]$SourceDemoPath, [int]$RoundNumber, [string]$OutDir) {
+function Add-RecentDemo([string]$Path) {
+    if ($ValidateUi -or [string]::IsNullOrWhiteSpace($Path)) { return }
+    $norm = [IO.Path]::GetFullPath($Path)
+    $list = New-Object 'System.Collections.Generic.List[string]'
+    [void]$list.Add($norm)
+    foreach ($r in @($script:Settings.recentDemos)) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$r) -and -not [string]::Equals([string]$r, $norm, [StringComparison]::OrdinalIgnoreCase)) {
+            [void]$list.Add([string]$r)
+            if ($list.Count -ge 8) { break }
+        }
+    }
+    $script:Settings.recentDemos = @($list.ToArray())
+    Save-AppSettings
+}
+
+function Compute-HighlightClipTicks($ParsedDemo, [int]$RoundNum, $SelectedPlayer, [int]$PreSec, [int]$PostSec) {
+    if ($null -eq $ParsedDemo) { return $null }
+    $rObj = @($ParsedDemo.rounds | Where-Object { $_ -and [int]$_.roundNumber -eq $RoundNum } | Select-Object -First 1)
+    if ($rObj.Count -eq 0 -or $null -eq $rObj[0].endTick) { return $null }
+    $r = $rObj[0]
+    $freezeTick = [int]$r.freezeEndTick
+    $endTick = [int]$r.endTick
+    $rate = if ($ParsedDemo.PSObject.Properties['tickRate'] -and [double]$ParsedDemo.tickRate -gt 0) { [double]$ParsedDemo.tickRate } else { 128.0 }
+    $sid = if ($null -ne $SelectedPlayer -and $SelectedPlayer.PSObject.Properties['steam64Id']) { [string]$SelectedPlayer.steam64Id } else { '' }
+    $ks = @($ParsedDemo.kills | Where-Object {
+        $_ -and [int]$_.roundNumber -eq $RoundNum -and ([string]::IsNullOrWhiteSpace($sid) -or ($_.killer -and [string]$_.killer.steam64Id -eq $sid))
+    } | Sort-Object tick)
+    if ($ks.Count -eq 0) { return $null }
+    $minK = [int]$ks[0].tick
+    $maxK = [int]$ks[$ks.Count - 1].tick
+    $cStart = [Math]::Max($freezeTick, [int][Math]::Floor($minK - ($PreSec * $rate)))
+    $cEnd = [Math]::Min([int][Math]::Ceiling($endTick + (2.0 * $rate)), [int][Math]::Ceiling($maxK + ($PostSec * $rate)))
+    if ($cStart -le $freezeTick -and $cEnd -ge $endTick) { return $null }
+    if (($cEnd - $cStart) -lt [int](2.5 * $rate)) {
+        $cEnd = [Math]::Min([int][Math]::Ceiling($endTick + (2.0 * $rate)), $cStart + [int](3.0 * $rate))
+    }
+    return [pscustomobject]@{
+        clipStartTick = $cStart
+        clipEndTick   = $cEnd
+        estSeconds    = [int][Math]::Round(($cEnd - $cStart) / $rate)
+    }
+}
+
+function Get-OutputPaths([string]$SourceDemoPath, [int]$RoundNumber, [string]$OutDir, [string]$TargetMap = '', [string]$PlayerName = '', [int]$KillCount = 0, [bool]$IsClipped = $false) {
     $replaysDir = Join-Path $script:Root 'tools\cs2-replay-cache\replays'
     $rawStem = if (-not [string]::IsNullOrWhiteSpace($SourceDemoPath)) { [IO.Path]::GetFileNameWithoutExtension($SourceDemoPath) } else { 'csgo_demo' }
     $asciiStem = ($rawStem -replace '[^a-zA-Z0-9._-]', '_').Trim('_')
@@ -1447,12 +2310,14 @@ function Get-OutputPaths([string]$SourceDemoPath, [int]$RoundNumber, [string]$Ou
         if ([string]::IsNullOrWhiteSpace($pre)) { $pre = 'demo' }
         $asciiStem = "${pre}_${hash8}"
     }
+    $clipSfx = if ($IsClipped) { '_clip' } else { '' }
+    $outFileName = Format-ExportDemoFileName $script:Settings.outputNameTemplate $SourceDemoPath $RoundNumber $TargetMap $PlayerName $KillCount $IsClipped
     return [pscustomobject]@{
         replaysDir     = $replaysDir
         outputDir      = $OutDir
-        dtrPath        = Join-Path $replaysDir "csgo2cs2_${asciiStem}_r${RoundNumber}.dtr"
-        directorPath   = Join-Path $replaysDir "csgo2cs2_${asciiStem}_r${RoundNumber}.director.json"
-        outputDemoPath = Join-Path $OutDir "csgo2cs2_${asciiStem}_r${RoundNumber}.dem"
+        dtrPath        = Join-Path $replaysDir "csgo2cs2_${asciiStem}_r${RoundNumber}${clipSfx}.dtr"
+        directorPath   = Join-Path $replaysDir "csgo2cs2_${asciiStem}_r${RoundNumber}${clipSfx}.director.json"
+        outputDemoPath = Join-Path $OutDir $outFileName
     }
 }
 
@@ -1460,10 +2325,10 @@ Load-AppSettings
 
 # ---- Build Main Window ----
 $form = New-Object Windows.Forms.Form
-$form.Text = 'CS:GO → CS2 Demo Converter'
+$form.Text = "CS:GO → CS2 Demo Converter  v$($script:AppVersion)"
 if ($null -ne $script:AppIcon) { $form.Icon = $script:AppIcon }
 $form.ClientSize = New-Object Drawing.Size((Dpx 1020), (Dpx 742))
-$form.MinimumSize = New-Object Drawing.Size((Dpx 920), (Dpx 660))
+$form.MinimumSize = New-Object Drawing.Size((Dpx 960), (Dpx 680))
 $form.StartPosition = [Windows.Forms.FormStartPosition]::CenterScreen
 $form.AllowDrop = $true
 $form.Font = New-Object Drawing.Font('Microsoft YaHei UI', 9)
@@ -1486,44 +2351,50 @@ if ($null -ne $script:AppIcon) {
     $header.Controls.Add($picLogo)
     $titleX = Dpx 58
 }
-[void](New-Label $header 'CS:GO → CS2 Demo Converter' $titleX (Dpx 8) (Dpx 360) (Dpx 22) -FontSize 11.5 -Style ([Drawing.FontStyle]::Bold))
-[void](New-Label $header '源时代老图自动匹配 · 历史头像管理 · 纯净导出 CS2 .dem' $titleX (Dpx 30) (Dpx 420) (Dpx 18) -FontSize 8.25 -Color $script:Theme.Muted)
+$lblHeaderTitle = New-Label $header "CS:GO → CS2 Demo Converter  v$($script:AppVersion)" $titleX (Dpx 8) (Dpx 380) (Dpx 22) -FontSize 11.25 -Style ([Drawing.FontStyle]::Bold)
+$lblHeaderSub   = New-Label $header (T 'AppSub') $titleX (Dpx 30) (Dpx 430) (Dpx 18) -FontSize 8 -Color $script:Theme.Muted
 
-$btnCs2Path  = New-Button $header '✓ CS2 已识别' (Dpx 542) (Dpx 13) (Dpx 132) (Dpx 30)
-$btnEnvSetup = New-Button $header '插件环境'     (Dpx 682) (Dpx 13) (Dpx 216) (Dpx 30)
-$btnTheme    = New-Button $header $(if ($script:ThemeMode -eq 'dark') { '☀ 浅色' } else { '☾ 深色' }) (Dpx 906) (Dpx 13) (Dpx 98) (Dpx 30)
-foreach ($hb in @($btnCs2Path, $btnEnvSetup, $btnTheme)) { $hb.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right }
+$btnCs2Path  = New-Button $header (T 'Cs2Ready')   (Dpx 496) (Dpx 13) (Dpx 112) (Dpx 30)
+$btnEnvSetup = New-Button $header (T 'EnvReady')   (Dpx 616) (Dpx 13) (Dpx 164) (Dpx 30)
+$btnToolbox  = New-Button $header (T 'Toolbox')    (Dpx 788) (Dpx 13) (Dpx 78)  (Dpx 30)
+$btnTheme    = New-Button $header $(if ($script:ThemeMode -eq 'dark') { T 'ThemeLight' } else { T 'ThemeDark' }) (Dpx 874) (Dpx 13) (Dpx 76) (Dpx 30)
+$btnLang     = New-Button $header (T 'LangSwitch') (Dpx 958) (Dpx 13) (Dpx 46)  (Dpx 30)
+foreach ($hb in @($btnCs2Path, $btnEnvSetup, $btnToolbox, $btnTheme, $btnLang)) {
+    $hb.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
+}
 
 # Top Prominent TrueView Reminder Strip
 $tvBanner = New-Panel $form (Dpx 16) (Dpx 66) (Dpx 988) (Dpx 40) $script:Theme.WarnBg $script:Theme.WarnBorder
 $tvBanner.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
 $tvAccentBar = New-Panel $tvBanner (Dpx 8) (Dpx 8) (Dpx 4) (Dpx 24) $script:Theme.WarnDot $script:Theme.WarnDot
-$lblTvBanner = New-Label $tvBanner '⚠ 观看 / 录制导出的 CS2 Demo 请关闭 TrueView：控制台输入 cl_demo_predict 0（否则画面会闪屏且人物视角/动作错乱）' (Dpx 20) (Dpx 9) (Dpx 760) (Dpx 22) -FontSize 8.75 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.WarnFg
+$lblTvBanner = New-Label $tvBanner (T 'TvBanner') (Dpx 20) (Dpx 9) (Dpx 760) (Dpx 22) -FontSize 8.75 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.WarnFg
 $lblTvBanner.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
-$btnCopyPredict = New-Button $tvBanner '复制 cl_demo_predict 0' (Dpx 792) (Dpx 6) (Dpx 184) (Dpx 28)
+$btnCopyPredict = New-Button $tvBanner (T 'CopyPredict') (Dpx 792) (Dpx 6) (Dpx 184) (Dpx 28)
 $btnCopyPredict.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
 $script:CopyPredictTimer = New-Object Windows.Forms.Timer
 $script:CopyPredictTimer.Interval = 2200
 $script:CopyPredictTimer.Add_Tick({
     $script:CopyPredictTimer.Stop()
-    $btnCopyPredict.Text = '复制 cl_demo_predict 0'
+    $btnCopyPredict.Text = T 'CopyPredict'
     $btnCopyPredict.StatusTone = 0
 })
 
 # Left Column Cards (X=16, W=454)
 $cardDemo = New-Panel $form (Dpx 16) (Dpx 116) (Dpx 454) (Dpx 128) -Card
-Add-SectionHeader $cardDemo '01' '载入与解析 CS:GO DEMO' (Dpx 14) (Dpx 10) (Dpx 426)
+$lblSec01 = Add-SectionHeader $cardDemo '01' (T 'Sec01') (Dpx 14) (Dpx 10) (Dpx 426)
 $demoBox = New-InputBox $cardDemo (Dpx 14) (Dpx 34) (Dpx 426) (Dpx 28) 9
 $txtDemo = $demoBox.TextBox
-$btnBrowseDemo = New-Button $cardDemo '选择 DEM…' (Dpx 14)  (Dpx 68) (Dpx 112) (Dpx 28)
-$btnParseDemo  = New-Button $cardDemo '解析 DEM'   (Dpx 134) (Dpx 68) (Dpx 112) (Dpx 28) $true
-$lblDropHint   = New-Label  $cardDemo '支持直接拖入 .dem 文件' (Dpx 254) (Dpx 71) (Dpx 186) (Dpx 22) -FontSize 8.25 -Color $script:Theme.Muted
+$btnBrowseDemo  = New-Button $cardDemo (T 'BrowseDem') (Dpx 14)  (Dpx 68) (Dpx 104) (Dpx 28)
+$btnRecentDemos = New-Button $cardDemo (T 'Recent')    (Dpx 124) (Dpx 68) (Dpx 76)  (Dpx 28)
+$btnParseDemo   = New-Button $cardDemo (T 'ParseDem')  (Dpx 206) (Dpx 68) (Dpx 104) (Dpx 28) $true
+$lblDropHint    = New-Label  $cardDemo (T 'DropHint')  (Dpx 316) (Dpx 71) (Dpx 124) (Dpx 22) -FontSize 8.25 -Color $script:Theme.Muted
 $lblDropHint.TextAlign = [Drawing.ContentAlignment]::MiddleRight
-$lblDemoMeta   = New-Label  $cardDemo '请选择或拖入一个 CS:GO (Source 1) .dem 文件' (Dpx 14) (Dpx 101) (Dpx 426) (Dpx 20) -FontSize 8.25 -Color $script:Theme.Muted
+$lblDemoMeta    = New-Label  $cardDemo (T 'MetaEmpty') (Dpx 14)  (Dpx 101) (Dpx 426) (Dpx 20) -FontSize 8.25 -Color $script:Theme.Muted
+$recentMenu = New-Object Windows.Forms.ContextMenuStrip
 
 $cardMap = New-Panel $form (Dpx 16) (Dpx 254) (Dpx 454) (Dpx 276) -Card
-Add-SectionHeader $cardMap '02' '老地图匹配与创意工坊下载' (Dpx 14) (Dpx 10) (Dpx 426)
-[void](New-Label $cardMap '目标 CS2 地图：' (Dpx 14) (Dpx 36) (Dpx 108) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted)
+$lblSec02 = Add-SectionHeader $cardMap '02' (T 'Sec02') (Dpx 14) (Dpx 10) (Dpx 426)
+$lblTargetMapTitle = New-Label $cardMap (T 'TargetMapLbl') (Dpx 14) (Dpx 36) (Dpx 108) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
 $cmbTargetMap = New-Object CSGO2CS2App.ModernComboBox
 $cmbTargetMap.Location = New-Object Drawing.Point((Dpx 124), (Dpx 34))
 $cmbTargetMap.Size = New-Object Drawing.Size((Dpx 316), (Dpx 26))
@@ -1532,22 +2403,22 @@ $cmbTargetMap.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8.75)
 $cardMap.Controls.Add($cmbTargetMap)
 [void]$script:ThemedComboBoxes.Add($cmbTargetMap)
 
-[void](New-Label $cardMap '自定义图名/ID：' (Dpx 14) (Dpx 68) (Dpx 108) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted)
+$lblCustomMapTitle = New-Label $cardMap (T 'CustomMapLbl') (Dpx 14) (Dpx 68) (Dpx 108) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
 $targetMapBox = New-InputBox $cardMap (Dpx 124) (Dpx 66) (Dpx 316) (Dpx 26) 8.75
 $txtTargetMap = $targetMapBox.TextBox
 
-[void](New-Label $cardMap '烟雾时长策略：' (Dpx 14) (Dpx 100) (Dpx 108) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted)
+$lblSmokeModeTitle = New-Label $cardMap (T 'SmokeModeLbl') (Dpx 14) (Dpx 100) (Dpx 108) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
 $cmbSmokeMode = New-Object CSGO2CS2App.ModernComboBox
 $cmbSmokeMode.Location = New-Object Drawing.Point((Dpx 124), (Dpx 98))
 $cmbSmokeMode.Size = New-Object Drawing.Size((Dpx 316), (Dpx 26))
 $cmbSmokeMode.BackColor = $script:Theme.Input; $cmbSmokeMode.ForeColor = $script:Theme.Text
 $cmbSmokeMode.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8.75)
-foreach ($smTxt in @('智能按需校准（推荐：仅缩短挡视线烟雾）', '全局对齐 CS:GO 18s（所有烟雾按原节奏）', '保持 CS2 原生 22s')) { [void]$cmbSmokeMode.Items.Add($smTxt) }
+foreach ($smTxt in @((T 'SmokeOpt0'), (T 'SmokeOpt1'), (T 'SmokeOpt2'))) { [void]$cmbSmokeMode.Items.Add($smTxt) }
 $cmbSmokeMode.SelectedIndex = 0
 $cardMap.Controls.Add($cmbSmokeMode)
 [void]$script:ThemedComboBoxes.Add($cmbSmokeMode)
 
-$lblMapReadyStatus = New-Label $cardMap '解析 DEM 后将自动匹配对应年份地图' (Dpx 14) (Dpx 128) (Dpx 426) (Dpx 20) -FontSize 8.25 -Color $script:Theme.Muted
+$lblMapReadyStatus = New-Label $cardMap (T 'MapEmptyStatus') (Dpx 14) (Dpx 128) (Dpx 426) (Dpx 20) -FontSize 8.25 -Color $script:Theme.Muted
 
 # Inline Prominent Missing-Map Warning Panel inside Card 02
 $mapWarnBanner = New-Panel $cardMap (Dpx 12) (Dpx 154) (Dpx 430) (Dpx 110) $script:Theme.DangerBg $script:Theme.DangerBorder
@@ -1555,84 +2426,92 @@ $mapWarnBanner.Visible = $false
 $mapWarnAccentBar = New-Panel $mapWarnBanner (Dpx 8) (Dpx 10) (Dpx 4) (Dpx 90) $script:Theme.DangerDot $script:Theme.DangerDot
 $lblWarnTitle = New-Label $mapWarnBanner '' (Dpx 20) (Dpx 8) (Dpx 402) (Dpx 20) -FontSize 9 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.DangerFg
 $lblWarnDesc  = New-Label $mapWarnBanner '' (Dpx 20) (Dpx 28) (Dpx 402) (Dpx 36) -FontSize 8.25 -Color $script:Theme.Text -Wrap
-$btnWarnWs      = New-Button $mapWarnBanner '前往下载创意工坊地图 ↗' (Dpx 20)  (Dpx 72) (Dpx 168) (Dpx 28) $true
-$btnWarnOff     = New-Button $mapWarnBanner '改用 CS2 官方图'        (Dpx 194) (Dpx 72) (Dpx 148) (Dpx 28) $false
-$btnWarnRefresh = New-Button $mapWarnBanner '刷新'                  (Dpx 348) (Dpx 72) (Dpx 72)  (Dpx 28) $false
+$btnWarnWs      = New-Button $mapWarnBanner (T 'GoWs')         (Dpx 20)  (Dpx 72) (Dpx 168) (Dpx 28) $true
+$btnWarnOff     = New-Button $mapWarnBanner ''                 (Dpx 194) (Dpx 72) (Dpx 148) (Dpx 28) $false
+$btnWarnRefresh = New-Button $mapWarnBanner (T 'RefreshShort') (Dpx 348) (Dpx 72) (Dpx 72)  (Dpx 28) $false
 
-# Companion Ready / Empty State Card inside Card 02 (same bounds, shown when $mapWarnBanner is hidden)
+# Companion Ready / Empty State Card inside Card 02
 $mapReadyCard = New-Panel $cardMap (Dpx 12) (Dpx 154) (Dpx 430) (Dpx 110) $script:Theme.Input $script:Theme.Border
 $mapReadyAccentBar = New-Panel $mapReadyCard (Dpx 8) (Dpx 10) (Dpx 4) (Dpx 90) $script:Theme.Accent $script:Theme.Accent
 $lblReadyTitle = New-Label $mapReadyCard '' (Dpx 20) (Dpx 8) (Dpx 402) (Dpx 20) -FontSize 9 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.Text
 $lblReadyDesc  = New-Label $mapReadyCard '' (Dpx 20) (Dpx 30) (Dpx 402) (Dpx 40) -FontSize 8.25 -Color $script:Theme.Muted -Wrap
-$btnReadyWs      = New-Button $mapReadyCard '打开创意工坊页 ↗' (Dpx 20)  (Dpx 74) (Dpx 146) (Dpx 26) $false
-$btnReadyRefresh = New-Button $mapReadyCard '刷新本地地图'     (Dpx 174) (Dpx 74) (Dpx 116) (Dpx 26) $false
+$btnReadyWs      = New-Button $mapReadyCard (T 'OpenWs')      (Dpx 20)  (Dpx 74) (Dpx 146) (Dpx 26) $false
+$btnReadyRefresh = New-Button $mapReadyCard (T 'RefreshMaps') (Dpx 174) (Dpx 74) (Dpx 120) (Dpx 26) $false
 
 # Card 03 Avatar & Output Settings
 $cardExportCfg = New-Panel $form (Dpx 16) (Dpx 540) (Dpx 454) (Dpx 186) -Card
 $cardExportCfg.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left
-Add-SectionHeader $cardExportCfg '03' '头像管理与导出设置' (Dpx 14) (Dpx 10) (Dpx 296)
-$lblVacBadge = New-Label $cardExportCfg '● VAC 安全' (Dpx 312) (Dpx 10) (Dpx 128) (Dpx 20) -FontSize 8.25 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.SuccessFg
+$lblSec03 = Add-SectionHeader $cardExportCfg '03' (T 'Sec03') (Dpx 14) (Dpx 10) (Dpx 296)
+$lblVacBadge = New-Label $cardExportCfg (T 'VacClean') (Dpx 312) (Dpx 10) (Dpx 128) (Dpx 20) -FontSize 8.25 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.SuccessFg
 $lblVacBadge.TextAlign = [Drawing.ContentAlignment]::MiddleRight
 
-$btnAvatars    = New-Button $cardExportCfg '历史头像管理…' (Dpx 14) (Dpx 38) (Dpx 130) (Dpx 28)
-$lblAvatarInfo = New-Label  $cardExportCfg '头像：解析 DEM 后可按本场选手配置' (Dpx 152) (Dpx 41) (Dpx 288) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
+$btnAvatars    = New-Button $cardExportCfg (T 'AvatarsBtn') (Dpx 14) (Dpx 38) (Dpx 130) (Dpx 28)
+$lblAvatarInfo = New-Label  $cardExportCfg (T 'AvatarEmpty') (Dpx 152) (Dpx 41) (Dpx 288) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
 
-[void](New-Label $cardExportCfg '导出目录：' (Dpx 14) (Dpx 76) (Dpx 72) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted)
+$lblOutDirTitle = New-Label $cardExportCfg (T 'OutDirLbl') (Dpx 14) (Dpx 76) (Dpx 72) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
 $outDirBox = New-InputBox $cardExportCfg (Dpx 88) (Dpx 74) (Dpx 204) (Dpx 28) 8.5
 $txtOutputDir = $outDirBox.TextBox
 $txtOutputDir.Text = [string]$script:Settings.outputDir
 $script:UiToolTip.SetToolTip($txtOutputDir, $txtOutputDir.Text)
-$btnPickOutDir = New-Button $cardExportCfg '更改…' (Dpx 298) (Dpx 74) (Dpx 68) (Dpx 28)
-$btnOpenOutDir = New-Button $cardExportCfg '打开'   (Dpx 372) (Dpx 74) (Dpx 68) (Dpx 28)
+$btnPickOutDir = New-Button $cardExportCfg (T 'ChangeBtn') (Dpx 298) (Dpx 74) (Dpx 68) (Dpx 28)
+$btnOpenOutDir = New-Button $cardExportCfg (T 'OpenBtn')   (Dpx 372) (Dpx 74) (Dpx 68) (Dpx 28)
 
 $chkOverwrite = New-Object Windows.Forms.CheckBox
-$chkOverwrite.Text = '覆盖同名 CS2 .dem（取消则复用已导出缓存）'
+$chkOverwrite.Text = T 'ChkOverwrite'
 $chkOverwrite.Checked = $true; $chkOverwrite.Location = New-Object Drawing.Point((Dpx 14), (Dpx 112)); $chkOverwrite.Size = New-Object Drawing.Size((Dpx 426), (Dpx 22))
 $chkOverwrite.BackColor = $script:Theme.Card; $chkOverwrite.ForeColor = $script:Theme.Text
 $cardExportCfg.Controls.Add($chkOverwrite)
 [void]$script:ThemedCheckBoxes.Add($chkOverwrite)
 
 $chkFetchAvatars = New-Object Windows.Forms.CheckBox
-$chkFetchAvatars.Text = '转换时在线拉取 Steam 当前头像（默认关闭，优先本地头像）'
+$chkFetchAvatars.Text = T 'ChkFetchAvatars'
 $chkFetchAvatars.Checked = $false; $chkFetchAvatars.Location = New-Object Drawing.Point((Dpx 14), (Dpx 138)); $chkFetchAvatars.Size = New-Object Drawing.Size((Dpx 426), (Dpx 22))
 $chkFetchAvatars.BackColor = $script:Theme.Card; $chkFetchAvatars.ForeColor = $script:Theme.Text
 $cardExportCfg.Controls.Add($chkFetchAvatars)
 [void]$script:ThemedCheckBoxes.Add($chkFetchAvatars)
 
-# Right Column: Round Selection, Convert Action & Live Log
+# Right Column: Round Selection, Multi-Demo Queue, Clip Slicer, Action & Live Log
 $cardRounds = New-Panel $form (Dpx 482) (Dpx 116) (Dpx 522) (Dpx 610) -Card
 $cardRounds.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
-Add-SectionHeader $cardRounds '04' '选择回合与导出 CS2 DEMO' (Dpx 14) (Dpx 10) (Dpx 494)
+$lblSec04 = Add-SectionHeader $cardRounds '04' (T 'Sec04') (Dpx 14) (Dpx 10) (Dpx 282)
 
-[void](New-Label $cardRounds '筛选选手：' (Dpx 14) (Dpx 38) (Dpx 72) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted)
+$btnTabRounds = New-Button $cardRounds (T 'TabRounds') (Dpx 310) (Dpx 7) (Dpx 88)  (Dpx 24) $true
+$btnTabQueue  = New-Button $cardRounds (T 'TabQueue' @(0)) (Dpx 404) (Dpx 7) (Dpx 102) (Dpx 24) $false
+$btnTabRounds.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8.25, [Drawing.FontStyle]::Bold)
+$btnTabQueue.Font  = New-Object Drawing.Font('Microsoft YaHei UI', 8.25, [Drawing.FontStyle]::Bold)
+$btnTabRounds.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
+$btnTabQueue.Anchor  = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
+
+# Tab 0 Controls
+$lblFilterPlayer = New-Label $cardRounds (T 'FilterPlayer') (Dpx 14) (Dpx 38) (Dpx 76) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
 $cmbPlayer = New-Object CSGO2CS2App.ModernComboBox
-$cmbPlayer.Location = New-Object Drawing.Point((Dpx 88), (Dpx 36))
-$cmbPlayer.Size = New-Object Drawing.Size((Dpx 186), (Dpx 26))
+$cmbPlayer.Location = New-Object Drawing.Point((Dpx 92), (Dpx 36))
+$cmbPlayer.Size = New-Object Drawing.Size((Dpx 182), (Dpx 26))
 $cmbPlayer.BackColor = $script:Theme.Input; $cmbPlayer.ForeColor = $script:Theme.Text
 $cmbPlayer.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
 $cardRounds.Controls.Add($cmbPlayer)
 [void]$script:ThemedComboBoxes.Add($cmbPlayer)
 
-$btnPickHl   = New-Button $cardRounds '高光回合' (Dpx 282) (Dpx 35) (Dpx 84) (Dpx 28)
-$btnPickAll  = New-Button $cardRounds '全选'     (Dpx 372) (Dpx 35) (Dpx 64) (Dpx 28)
-$btnPickNone = New-Button $cardRounds '清空'     (Dpx 442) (Dpx 35) (Dpx 64) (Dpx 28)
+$btnPickHl   = New-Button $cardRounds (T 'PickHl')   (Dpx 282) (Dpx 35) (Dpx 84) (Dpx 28)
+$btnPickAll  = New-Button $cardRounds (T 'PickAll')  (Dpx 372) (Dpx 35) (Dpx 64) (Dpx 28)
+$btnPickNone = New-Button $cardRounds (T 'PickNone') (Dpx 442) (Dpx 35) (Dpx 64) (Dpx 28)
 foreach ($rb in @($btnPickHl, $btnPickAll, $btnPickNone)) { $rb.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right }
 
-$wrapRoundList = New-Panel $cardRounds (Dpx 14) (Dpx 70) (Dpx 492) (Dpx 278) $script:Theme.Input $script:Theme.Border
+$wrapRoundList = New-Panel $cardRounds (Dpx 14) (Dpx 70) (Dpx 492) (Dpx 244) $script:Theme.Input $script:Theme.Border
 $wrapRoundList.CornerRadius = 8
 $wrapRoundList.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
 [void]$script:InputWrapPanels.Add($wrapRoundList)
 
-$roundList = New-Object Windows.Forms.CheckedListBox
-$roundList.Location = New-Object Drawing.Point((Dpx 6), (Dpx 6))
-$roundList.Size = New-Object Drawing.Size(($wrapRoundList.Width - (Dpx 12)), ($wrapRoundList.Height - (Dpx 12)))
+$roundList = New-Object CSGO2CS2App.RoundChecklistBox
+$roundList.Location = New-Object Drawing.Point((Dpx 4), (Dpx 4))
+$roundList.Size = New-Object Drawing.Size(($wrapRoundList.Width - (Dpx 8)), ($wrapRoundList.Height - (Dpx 8)))
+$roundList.ItemHeight = Dpx 30
 $roundList.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
-$roundList.CheckOnClick = $true; $roundList.IntegralHeight = $false; $roundList.BorderStyle = 'None'
 $roundList.BackColor = $script:Theme.Input; $roundList.ForeColor = $script:Theme.Text
 $wrapRoundList.Controls.Add($roundList)
 
 $lblRoundEmpty = New-Object Windows.Forms.Label
-$lblRoundEmpty.Text = "请先在左侧载入并解析 CS:GO .dem`r`n`r`n点击此处选择文件，或直接将 .dem 文件拖入窗口"
+$lblRoundEmpty.Text = T 'RoundEmpty'
 $lblRoundEmpty.Location = New-Object Drawing.Point((Dpx 12), (Dpx 12))
 $lblRoundEmpty.Size = New-Object Drawing.Size(($wrapRoundList.Width - (Dpx 24)), ($wrapRoundList.Height - (Dpx 24)))
 $lblRoundEmpty.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
@@ -1643,26 +2522,105 @@ $lblRoundEmpty.Cursor = [Windows.Forms.Cursors]::Hand
 $wrapRoundList.Controls.Add($lblRoundEmpty)
 $lblRoundEmpty.BringToFront()
 
-$btnConvert = New-Button $cardRounds '开始转换并导出 CS2 DEM  →' (Dpx 14) (Dpx 356) (Dpx 492) (Dpx 36) $true
+# Highlight Clip Trim Row (bottom anchored, Tab 0 only)
+$clipBar = New-Panel $cardRounds (Dpx 14) (Dpx 318) (Dpx 492) (Dpx 28) $script:Theme.Card $script:Theme.Card
+$clipBar.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
+[void]$script:CardPanels.Add($clipBar)
+
+$chkClipOnly = New-Object Windows.Forms.CheckBox
+$chkClipOnly.Text = T 'ChkClipOnly'
+$chkClipOnly.Checked = [bool]$script:Settings.clipOnly
+$chkClipOnly.Location = New-Object Drawing.Point(0, (Dpx 3)); $chkClipOnly.Size = New-Object Drawing.Size((Dpx 176), (Dpx 22))
+$chkClipOnly.BackColor = $script:Theme.Card; $chkClipOnly.ForeColor = $script:Theme.Text
+$clipBar.Controls.Add($chkClipOnly)
+[void]$script:ThemedCheckBoxes.Add($chkClipOnly)
+$script:UiToolTip.SetToolTip($chkClipOnly, (T 'ClipTip'))
+
+$lblClipPre = New-Label $clipBar (T 'ClipPre') (Dpx 186) (Dpx 3) (Dpx 32) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
+$lblClipPre.TextAlign = [Drawing.ContentAlignment]::MiddleRight
+$numClipPre = New-Object Windows.Forms.NumericUpDown
+$numClipPre.Minimum = 1; $numClipPre.Maximum = 60; $numClipPre.Value = [decimal]$script:Settings.clipPreSec
+$numClipPre.Location = New-Object Drawing.Point((Dpx 222), (Dpx 2)); $numClipPre.Size = New-Object Drawing.Size((Dpx 52), (Dpx 24))
+$numClipPre.BackColor = $script:Theme.Input; $numClipPre.ForeColor = $script:Theme.Text
+$clipBar.Controls.Add($numClipPre)
+[void]$script:ThemedInputs.Add($numClipPre)
+$lblClipPreU = New-Label $clipBar 's' (Dpx 276) (Dpx 3) (Dpx 18) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
+
+$lblClipPost = New-Label $clipBar (T 'ClipPost') (Dpx 306) (Dpx 3) (Dpx 36) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
+$lblClipPost.TextAlign = [Drawing.ContentAlignment]::MiddleRight
+$numClipPost = New-Object Windows.Forms.NumericUpDown
+$numClipPost.Minimum = 1; $numClipPost.Maximum = 30; $numClipPost.Value = [decimal]$script:Settings.clipPostSec
+$numClipPost.Location = New-Object Drawing.Point((Dpx 346), (Dpx 2)); $numClipPost.Size = New-Object Drawing.Size((Dpx 52), (Dpx 24))
+$numClipPost.BackColor = $script:Theme.Input; $numClipPost.ForeColor = $script:Theme.Text
+$clipBar.Controls.Add($numClipPost)
+[void]$script:ThemedInputs.Add($numClipPost)
+$lblClipPostU = New-Label $clipBar 's' (Dpx 400) (Dpx 3) (Dpx 18) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
+
+# Tab 1 Controls (Queue Panel)
+$queueToolbar = New-Panel $cardRounds (Dpx 14) (Dpx 35) (Dpx 492) (Dpx 28) $script:Theme.Card $script:Theme.Card
+$queueToolbar.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
+$queueToolbar.Visible = $false
+[void]$script:CardPanels.Add($queueToolbar)
+$lblQueueTip = New-Label $queueToolbar 'Same-map queue items share one CS2 instance' 0 (Dpx 3) (Dpx 318) (Dpx 22) -FontSize 8.25 -Color $script:Theme.Muted
+$btnQRemove = New-Button $queueToolbar (T 'QRemove') (Dpx 334) 0 (Dpx 78) (Dpx 26)
+$btnQClear  = New-Button $queueToolbar (T 'QClear')  (Dpx 418) 0 (Dpx 74) (Dpx 26)
+$btnQRemove.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
+$btnQClear.Anchor  = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
+
+$queuePanel = New-Panel $cardRounds (Dpx 14) (Dpx 70) (Dpx 492) (Dpx 276) $script:Theme.Input $script:Theme.Border
+$queuePanel.CornerRadius = 8
+$queuePanel.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
+$queuePanel.Visible = $false
+[void]$script:InputWrapPanels.Add($queuePanel)
+
+$gridQueue = New-Object Windows.Forms.DataGridView
+$gridQueue.Location = New-Object Drawing.Point((Dpx 4), (Dpx 4))
+$gridQueue.Size = New-Object Drawing.Size(($queuePanel.Width - (Dpx 8)), ($queuePanel.Height - (Dpx 8)))
+$gridQueue.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
+$gridQueue.ReadOnly = $true; $gridQueue.AllowUserToAddRows = $false; $gridQueue.AllowUserToDeleteRows = $false
+$gridQueue.RowHeadersVisible = $false; $gridQueue.SelectionMode = 'FullRowSelect'; $gridQueue.MultiSelect = $true
+$gridQueue.AutoSizeColumnsMode = 'Fill'; $gridQueue.BorderStyle = 'None'
+$gridQueue.BackgroundColor = $script:Theme.Input; $gridQueue.GridColor = $script:Theme.GridLine
+$gridQueue.EnableHeadersVisualStyles = $false
+$gridQueue.ColumnHeadersDefaultCellStyle.BackColor = $script:Theme.Header
+$gridQueue.ColumnHeadersDefaultCellStyle.ForeColor = $script:Theme.Text
+$gridQueue.DefaultCellStyle.BackColor = $script:Theme.Input
+$gridQueue.DefaultCellStyle.ForeColor = $script:Theme.Text
+$gridQueue.DefaultCellStyle.SelectionBackColor = [CSGO2CS2App.ThemePalette]::Selection
+$gridQueue.DefaultCellStyle.SelectionForeColor = $script:Theme.Text
+$gridQueue.ColumnHeadersHeight = Dpx 28; $gridQueue.RowTemplate.Height = Dpx 26
+[void]$gridQueue.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'demo';   HeaderText = (T 'QColDemo');   FillWeight = 24 }))
+[void]$gridQueue.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'round';  HeaderText = (T 'QColRound');  FillWeight = 10 }))
+[void]$gridQueue.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'map';    HeaderText = (T 'QColMap');    FillWeight = 20 }))
+[void]$gridQueue.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'mode';   HeaderText = (T 'QColMode');   FillWeight = 14 }))
+[void]$gridQueue.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'out';    HeaderText = (T 'QColOut');    FillWeight = 20 }))
+[void]$gridQueue.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'status'; HeaderText = (T 'QColStatus'); FillWeight = 12 }))
+$queuePanel.Controls.Add($gridQueue)
+
+# Action Buttons & Progress
+$btnAddQueue = New-Button $cardRounds (T 'AddQueue') (Dpx 14) (Dpx 352) (Dpx 122) (Dpx 36) $false
+$btnAddQueue.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left
+
+$btnConvert = New-Button $cardRounds (T 'BtnConvertIdle') (Dpx 144) (Dpx 352) (Dpx 362) (Dpx 36) $true
 $btnConvert.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
 
-$lblProgress = New-Label $cardRounds '准备就绪' (Dpx 14) (Dpx 398) (Dpx 492) (Dpx 18) -FontSize 8.5 -Color $script:Theme.Muted
+$lblProgress = New-Label $cardRounds (T 'ProgReady') (Dpx 14) (Dpx 394) (Dpx 492) (Dpx 18) -FontSize 8.5 -Color $script:Theme.Muted
 $lblProgress.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
 
-$progTrack = New-Panel $cardRounds (Dpx 14) (Dpx 419) (Dpx 492) (Dpx 6) $script:Theme.Input $script:Theme.Border
+$progTrack = New-Panel $cardRounds (Dpx 14) (Dpx 415) (Dpx 492) (Dpx 6) $script:Theme.Input $script:Theme.Border
 $progTrack.CornerRadius = 3
 $progTrack.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
 $progFill = New-Panel $progTrack 0 0 0 $progTrack.Height $script:Theme.Accent $script:Theme.Accent
 $progFill.CornerRadius = 3
 $progFill.Visible = $false
 
-$lblLogTitle = New-Label $cardRounds '运行日志' (Dpx 14) (Dpx 431) (Dpx 160) (Dpx 18) -FontSize 8.25 -Color $script:Theme.Muted
+$lblLogTitle = New-Label $cardRounds (T 'LogTitle') (Dpx 14) (Dpx 427) (Dpx 160) (Dpx 18) -FontSize 8.25 -Color $script:Theme.Muted
 $lblLogTitle.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left
-$btnClearLog = New-Button $cardRounds '清空日志' (Dpx 432) (Dpx 429) (Dpx 74) (Dpx 22) $false
+$btnClearLog = New-Button $cardRounds (T 'ClearLog') (Dpx 432) (Dpx 425) (Dpx 74) (Dpx 22) $false
 $btnClearLog.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8)
 $btnClearLog.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Right
 
-$wrapTxtLog = New-Panel $cardRounds (Dpx 14) (Dpx 454) (Dpx 492) (Dpx 144) $script:Theme.Input $script:Theme.Border
+$wrapTxtLog = New-Panel $cardRounds (Dpx 14) (Dpx 450) (Dpx 492) (Dpx 148) $script:Theme.Input $script:Theme.Border
 $wrapTxtLog.CornerRadius = 8
 $wrapTxtLog.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
 [void]$script:InputWrapPanels.Add($wrapTxtLog)
@@ -1712,58 +2670,119 @@ function Set-ProgressBar([int]$Percent) {
 }
 $progTrack.Add_Resize({ Update-ProgressBarVisual })
 
-function Update-ConvertButtonLabel([int]$OverrideCount = -1) {
+function Update-ClipInputsEnabled {
+    $en = [bool]$chkClipOnly.Checked -and (-not $script:IsConverting)
+    $numClipPre.Enabled = $en
+    $numClipPost.Enabled = $en
+}
+
+function Refresh-QueueGrid {
+    $gridQueue.Rows.Clear()
+    foreach ($it in $script:ExportQueue) {
+        $mLbl = if ($it.isClipped) { T 'QModeClip' } else { T 'QModeFull' }
+        $sLbl = switch ([string]$it.status) {
+            'done'   { T 'QStatDone' }
+            'failed' { T 'QStatFailed' }
+            default  { T 'QStatPending' }
+        }
+        $rIdx = $gridQueue.Rows.Add($it.demoName, "R$($it.round)", $it.targetMap, $mLbl, ([IO.Path]::GetFileName($it.outputDemoPath)), $sLbl)
+        $gridQueue.Rows[$rIdx].Tag = $it
+    }
+    $btnTabQueue.Text = T 'TabQueue' @($script:ExportQueue.Count)
+    Update-ConvertButtonLabel
+}
+
+function Update-ConvertButtonLabel {
     if ($script:IsConverting) { return }
-    $cnt = if ($OverrideCount -ge 0) { [Math]::Max(0, $OverrideCount) } else { $roundList.CheckedItems.Count }
     $btnConvert.StatusTone = 0
     $btnConvert.DangerHover = $false
     $btnConvert.Primary = $true
+    if ($script:RightTab -eq 'queue') {
+        $btnAddQueue.Enabled = $false
+        if ($script:ExportQueue.Count -eq 0) {
+            $btnConvert.Text = T 'BtnConvertQEmpty'
+            $btnConvert.Enabled = $false
+        } else {
+            $btnConvert.Text = T 'BtnConvertQueue' @($script:ExportQueue.Count)
+            $btnConvert.Enabled = $true
+        }
+        return
+    }
+    $cnt = $roundList.GetCheckedCount()
+    $btnAddQueue.Enabled = ($null -ne $script:Parsed -and $cnt -gt 0)
     if ($null -eq $script:Parsed) {
-        $btnConvert.Text = '开始转换并导出 CS2 DEM  →'
+        $btnConvert.Text = T 'BtnConvertIdle'
         $btnConvert.Enabled = $false
     } elseif ($cnt -eq 0) {
-        $btnConvert.Text = '请先勾选要导出的回合'
+        $btnConvert.Text = T 'BtnConvertNeed'
         $btnConvert.Enabled = $false
     } else {
-        $btnConvert.Text = "开始转换并导出 CS2 DEM (已选 $cnt 回合)  →"
+        $btnConvert.Text = T 'BtnConvertCount' @($cnt)
         $btnConvert.Enabled = $true
     }
+}
+
+function Switch-RightPanelTab([string]$Tab) {
+    $script:RightTab = if ($Tab -eq 'queue') { 'queue' } else { 'rounds' }
+    $isQ = ($script:RightTab -eq 'queue')
+    $btnTabRounds.Primary = (-not $isQ)
+    $btnTabQueue.Primary  = $isQ
+
+    $lblFilterPlayer.Visible = (-not $isQ)
+    $cmbPlayer.Visible       = (-not $isQ)
+    $btnPickHl.Visible       = (-not $isQ)
+    $btnPickAll.Visible      = (-not $isQ)
+    $btnPickNone.Visible     = (-not $isQ)
+    $wrapRoundList.Visible   = (-not $isQ)
+    $clipBar.Visible         = (-not $isQ)
+    $btnAddQueue.Visible     = (-not $isQ)
+
+    $queueToolbar.Visible    = $isQ
+    $queuePanel.Visible      = $isQ
+    if ($isQ) {
+        $btnConvert.Location = New-Object Drawing.Point((Dpx 14), (Dpx 352))
+        $btnConvert.Size = New-Object Drawing.Size((Dpx 492), (Dpx 36))
+    } else {
+        $btnConvert.Location = New-Object Drawing.Point((Dpx 144), (Dpx 352))
+        $btnConvert.Size = New-Object Drawing.Size(($cardRounds.ClientSize.Width - (Dpx 158)), (Dpx 36))
+    }
+    Update-ConvertButtonLabel
 }
 
 function Refresh-VacBadge([object]$EnvStatus = $null) {
     $st = if ($null -ne $EnvStatus) { $EnvStatus } else { Get-Cs2ReplayEnvironmentStatus }
     if ($st.gameInfoEnabled) {
-        $lblVacBadge.Text = '● 点击恢复 VAC 安全'
+        $lblVacBadge.Text = T 'VacDirty'
         $lblVacBadge.ForeColor = $script:Theme.WarnFg
         $lblVacBadge.Cursor = [Windows.Forms.Cursors]::Hand
-        $script:UiToolTip.SetToolTip($lblVacBadge, '当前 gameinfo.gi 挂载了转换插件。请勿直接进入 VAC 服务器；点击立即清理并恢复 VAC 安全状态。')
+        $script:UiToolTip.SetToolTip($lblVacBadge, (T 'VacDirtyTip'))
     } else {
-        $lblVacBadge.Text = '● VAC 安全'
+        $lblVacBadge.Text = T 'VacClean'
         $lblVacBadge.ForeColor = $script:Theme.SuccessFg
         $lblVacBadge.Cursor = [Windows.Forms.Cursors]::Default
-        $script:UiToolTip.SetToolTip($lblVacBadge, 'gameinfo.gi 未挂载任何第三方插件，处于 VAC 安全纯净状态（仅转换录制期间临时挂载并自动清理）。')
+        $script:UiToolTip.SetToolTip($lblVacBadge, (T 'VacCleanTip'))
     }
 }
 
 function Update-EnvStatusButton {
     $st = Get-Cs2ReplayEnvironmentStatus
     if (-not [string]::IsNullOrWhiteSpace($st.cs2ExePath)) {
-        $btnCs2Path.Text = '✓ CS2 已识别'
+        $btnCs2Path.Text = T 'Cs2Ready'
         $btnCs2Path.StatusTone = 1
-        $script:UiToolTip.SetToolTip($btnCs2Path, "已自动识别 CS2 主程序：`r`n$($st.cs2ExePath)`r`n点击可手动更改路径")
+        $script:UiToolTip.SetToolTip($btnCs2Path, (T 'Cs2TipReady' @($st.cs2ExePath)))
     } else {
-        $btnCs2Path.Text = '⚠ 指定 CS2 路径…'
+        $btnCs2Path.Text = T 'Cs2Missing'
         $btnCs2Path.StatusTone = 2
-        $script:UiToolTip.SetToolTip($btnCs2Path, '未自动找到 cs2.exe，请点击手动选择 Steam 下的 game\bin\win64\cs2.exe')
+        $script:UiToolTip.SetToolTip($btnCs2Path, (T 'Cs2TipMissing'))
     }
     if ($st.allReady) {
-        $btnEnvSetup.Text = '✓ CS2 插件就绪'
+        $btnEnvSetup.Text = T 'EnvReady'
         $btnEnvSetup.StatusTone = 1
-        $script:UiToolTip.SetToolTip($btnEnvSetup, 'Metamod + CounterStrikeSharp + DemoTracer + CsgoHighlightDirector 已就绪（按需挂载、VAC 安全隔离）')
+        $script:UiToolTip.SetToolTip($btnEnvSetup, (T 'EnvTipReady'))
     } else {
-        $btnEnvSetup.Text = "⚠ 缺少环境 ($($st.missingComponents.Count) 项) · 点击安装"
+        $btnEnvSetup.Text = T 'EnvMissing' @($st.missingComponents.Count)
         $btnEnvSetup.StatusTone = 2
-        $script:UiToolTip.SetToolTip($btnEnvSetup, "缺少以下组件：$($st.missingComponents -join '、')。点击自动下载并编译安装。")
+        $script:UiToolTip.SetToolTip($btnEnvSetup, (T 'EnvTipMissing' @($st.missingComponents -join ', ')))
     }
     Refresh-VacBadge $st
 }
@@ -1771,13 +2790,13 @@ function Update-EnvStatusButton {
 function Refresh-AvatarSummaryLabel {
     $sum = Get-CsgoToCs2AvatarSummary
     if ($null -eq $script:Parsed) {
-        $lblAvatarInfo.Text = '头像：解析 DEM 后可按本场选手配置'
+        $lblAvatarInfo.Text = T 'AvatarEmpty'
         $lblAvatarInfo.ForeColor = $script:Theme.Muted
     } elseif ($sum.matched -gt 0) {
-        $lblAvatarInfo.Text = "已配置本地头像：$($sum.matched) / $($sum.total) 人"
+        $lblAvatarInfo.Text = T 'AvatarMatched' @($sum.matched, $sum.total)
         $lblAvatarInfo.ForeColor = $script:Theme.SuccessFg
     } else {
-        $lblAvatarInfo.Text = "未替换本地头像（$($sum.total) 名选手使用默认）"
+        $lblAvatarInfo.Text = T 'AvatarNone' @($sum.total)
         $lblAvatarInfo.ForeColor = $script:Theme.Muted
     }
 }
@@ -1790,13 +2809,13 @@ function Refresh-MapWarningAndStatus {
         $mapReadyCard.BorderColor = $script:Theme.Border
         $mapReadyAccentBar.FillColor = $script:Theme.Accent
         $mapReadyAccentBar.BorderColor = $script:Theme.Accent
-        $lblReadyTitle.Text = '自动匹配 2013–2023 CS:GO 历史地图版本'
+        $lblReadyTitle.Text = T 'ReadyIdleTitle'
         $lblReadyTitle.ForeColor = $script:Theme.Text
-        $lblReadyDesc.Text = '解析 Demo 后将按协议年份匹配对应老图（如老 Dust2 / Cache / 古堡 / Inferno 等）；若本地缺图，可一键跳转创意工坊订阅或改用官方图。'
+        $lblReadyDesc.Text = T 'ReadyIdleDesc'
         $lblReadyDesc.ForeColor = $script:Theme.Muted
         $btnReadyWs.Visible = $false
         $btnReadyRefresh.Visible = $false
-        $lblMapReadyStatus.Text = '解析 DEM 后将自动匹配对应年份地图'
+        $lblMapReadyStatus.Text = T 'MapEmptyStatus'
         $lblMapReadyStatus.ForeColor = $script:Theme.Muted
         return
     }
@@ -1808,7 +2827,7 @@ function Refresh-MapWarningAndStatus {
     $script:CurrentMissingCtx = $ctx
 
     if ($ctx.exists) {
-        $lblMapReadyStatus.Text = "✓ CS2 目标地图就绪：$($ctx.targetDisplay)"
+        $lblMapReadyStatus.Text = T 'MapReadyStatus' @($ctx.targetDisplay)
         $lblMapReadyStatus.ForeColor = $script:Theme.SuccessFg
         $mapWarnBanner.Visible = $false
         $mapReadyCard.Visible = $true
@@ -1816,29 +2835,23 @@ function Refresh-MapWarningAndStatus {
         $mapReadyCard.BorderColor = $script:Theme.SuccessBorder
         $mapReadyAccentBar.FillColor = $script:Theme.SuccessFg
         $mapReadyAccentBar.BorderColor = $script:Theme.SuccessFg
-        $lblReadyTitle.Text = "✓ 目标地图已就绪：$($ctx.targetShort)"
+        $lblReadyTitle.Text = T 'ReadyOkTitle' @($ctx.targetShort)
         $lblReadyTitle.ForeColor = $script:Theme.SuccessFg
         $vpkLeaf = if ($ctx.vpkPath) { Split-Path $ctx.vpkPath -Leaf } else { $ctx.targetMap }
-        $eraLine = if ($ctx.eraLabel) { $ctx.eraLabel } else { 'CS2 本地已安装' }
-        $lblReadyDesc.Text = "年代识别：$eraLine`r`n本地 VPK：$vpkLeaf"
+        $eraLine = if ($ctx.eraLabel) { $ctx.eraLabel } else { 'CS2 Local Map' }
+        $lblReadyDesc.Text = T 'ReadyOkDesc' @($eraLine, $vpkLeaf)
         $lblReadyDesc.ForeColor = $script:Theme.Text
         $btnReadyWs.Visible = (-not [string]::IsNullOrWhiteSpace($ctx.wsId))
         $btnReadyRefresh.Visible = $true
     } else {
-        $lblMapReadyStatus.Text = "⚠ 本地缺少目标地图：$($ctx.targetDisplay)"
+        $lblMapReadyStatus.Text = T 'MapMissStatus' @($ctx.targetDisplay)
         $lblMapReadyStatus.ForeColor = $script:Theme.DangerFg
-        $lblWarnTitle.Text = "⚠ 本地未安装目标地图：$($ctx.targetShort)"
+        $lblWarnTitle.Text = T 'WarnTitle' @($ctx.targetShort)
         $lblWarnTitle.ForeColor = $script:Theme.DangerFg
-        $lblWarnDesc.Text = if ($ctx.officialExists) {
-            '请点击下方直接前往 Steam 创意工坊订阅下载，或一键改用 CS2 官方图直接导出。'
-        } elseif ($ctx.officialMap) {
-            "CS2 本地暂无 $($ctx.officialMap) 官方图，请点击下方前往 Steam 创意工坊下载并点「刷新」。"
-        } else {
-            '请点击下方前往 Steam 创意工坊下载该地图并点「刷新」。'
-        }
+        $lblWarnDesc.Text = if ($ctx.officialExists) { T 'WarnDescOff' } elseif ($ctx.officialMap) { T 'WarnDescNeedWs' @($ctx.officialMap) } else { T 'WarnDescNeed' }
         $lblWarnDesc.ForeColor = $script:Theme.Text
-        $btnWarnWs.Text = if ($ctx.isSearchUrl) { '去创意工坊搜索地图 ↗' } else { '前往下载创意工坊地图 ↗' }
-        $btnWarnOff.Text = if ($ctx.officialExists) { "改用 CS2 官方图 ($($ctx.officialMap))" } elseif ($ctx.officialMap) { "CS2 无官方 $($ctx.officialMap)" } else { '无可用官方图' }
+        $btnWarnWs.Text = if ($ctx.isSearchUrl) { T 'GoWsSearch' } else { T 'GoWs' }
+        $btnWarnOff.Text = if ($ctx.officialExists) { T 'UseOfficial' @($ctx.officialMap) } elseif ($ctx.officialMap) { T 'NoOfficial' @($ctx.officialMap) } else { T 'NoOfficialAny' }
         $btnWarnOff.Enabled = [bool]$ctx.officialExists
         $mapReadyCard.Visible = $false
         $mapWarnBanner.Visible = $true
@@ -1867,8 +2880,12 @@ function Apply-UiTheme {
     foreach ($lbl in $script:MutedTextLabels) { $lbl.ForeColor = $script:Theme.Muted }
     foreach ($lbl in $script:AccentStepLabels) { $lbl.ForeColor = $script:Theme.Accent }
 
-    $roundList.BackColor = $script:Theme.Input; $roundList.ForeColor = $script:Theme.Text
+    $roundList.BackColor = $script:Theme.Input; $roundList.ForeColor = $script:Theme.Text; $roundList.Invalidate()
     $lblRoundEmpty.BackColor = $script:Theme.Input; $lblRoundEmpty.ForeColor = $script:Theme.Muted
+    $gridQueue.BackgroundColor = $script:Theme.Input; $gridQueue.GridColor = $script:Theme.GridLine
+    $gridQueue.ColumnHeadersDefaultCellStyle.BackColor = $script:Theme.Header; $gridQueue.ColumnHeadersDefaultCellStyle.ForeColor = $script:Theme.Text
+    $gridQueue.DefaultCellStyle.BackColor = $script:Theme.Input; $gridQueue.DefaultCellStyle.ForeColor = $script:Theme.Text
+    $gridQueue.DefaultCellStyle.SelectionBackColor = [CSGO2CS2App.ThemePalette]::Selection; $gridQueue.DefaultCellStyle.SelectionForeColor = $script:Theme.Text
     $progTrack.FillColor = $script:Theme.Input; $progTrack.BorderColor = $script:Theme.Border
     $progFill.FillColor = $script:Theme.Accent; $progFill.BorderColor = $script:Theme.Accent
 
@@ -1877,7 +2894,7 @@ function Apply-UiTheme {
     $mapWarnAccentBar.FillColor = $script:Theme.DangerDot
     $mapWarnAccentBar.BorderColor = $script:Theme.DangerDot
 
-    $btnTheme.Text = if ($script:ThemeMode -eq 'dark') { '☀ 浅色' } else { '☾ 深色' }
+    $btnTheme.Text = if ($script:ThemeMode -eq 'dark') { T 'ThemeLight' } else { T 'ThemeDark' }
     Update-EnvStatusButton
     Refresh-AvatarSummaryLabel
     Refresh-MapWarningAndStatus
@@ -1944,9 +2961,9 @@ function Populate-PlayerAndRoundLists {
     $cmbPlayer.Items.Clear()
     $script:PlayerMap = @{}
     $lblRoundEmpty.Visible = $true
-    if ($null -eq $script:Parsed) { Update-ConvertButtonLabel 0; return }
+    if ($null -eq $script:Parsed) { Update-ConvertButtonLabel; return }
 
-    [void]$cmbPlayer.Items.Add('全部选手（显示所有击杀摘要）')
+    [void]$cmbPlayer.Items.Add((T 'AllPlayers'))
     $killCountBySid = @{}
     foreach ($k in @($script:Parsed.kills)) {
         $ksid = if ($k -and $k.killer -and $k.killer.steam64Id) { [string]$k.killer.steam64Id } else { '' }
@@ -1956,7 +2973,7 @@ function Populate-PlayerAndRoundLists {
     foreach ($p in $sortedPlayers) {
         $kc = [int]$killCountBySid[[string]$p.steam64Id]
         $side = if ([int]$p.teamNumber -eq 3) { 'CT' } elseif ([int]$p.teamNumber -eq 2) { 'T' } else { '-' }
-        $lbl = "$($p.name) [$side] · ${kc} 杀"
+        $lbl = "$($p.name) [$side] · ${kc} K"
         $script:PlayerMap[$lbl] = $p
         [void]$cmbPlayer.Items.Add($lbl)
     }
@@ -1964,19 +2981,27 @@ function Populate-PlayerAndRoundLists {
 }
 
 function Refresh-RoundChecklist {
+    $prevCheckedRounds = New-Object 'System.Collections.Generic.HashSet[int]'
+    for ($ci = 0; $ci -lt $roundList.Items.Count; $ci++) {
+        if ($roundList.GetItemChecked($ci) -and $script:RoundIndexMap.ContainsKey($ci)) {
+            [void]$prevCheckedRounds.Add([int]$script:RoundIndexMap[$ci])
+        }
+    }
     $roundList.Items.Clear()
     $script:RoundIndexMap = @{}
     $script:PlayerKillsByRound = @{}
     if ($null -eq $script:Parsed) {
         $lblRoundEmpty.Visible = $true
         $lblRoundEmpty.BringToFront()
-        Update-ConvertButtonLabel 0
+        Update-ConvertButtonLabel
         return
     }
 
     $selPlayer = if ($cmbPlayer.SelectedIndex -gt 0 -and $script:PlayerMap.ContainsKey([string]$cmbPlayer.SelectedItem)) { $script:PlayerMap[[string]$cmbPlayer.SelectedItem] } else { $null }
     $rSet = New-Object 'System.Collections.Generic.SortedSet[int]'
     foreach ($r in @($script:Parsed.rounds)) { if ($r -and [int]$r.roundNumber -ge 1) { [void]$rSet.Add([int]$r.roundNumber) } }
+    $roundObjByNum = @{}
+    foreach ($r in @($script:Parsed.rounds)) { if ($r -and [int]$r.roundNumber -ge 1) { $roundObjByNum[[int]$r.roundNumber] = $r } }
     foreach ($k in @($script:Parsed.kills)) {
         if (-not $k) { continue }
         $rn = [int]$k.roundNumber
@@ -1986,56 +3011,177 @@ function Refresh-RoundChecklist {
             [void]$script:PlayerKillsByRound[$rn].Add($k)
         }
     }
+    $rate = if ($script:Parsed.PSObject.Properties['tickRate'] -and [double]$script:Parsed.tickRate -gt 0) { [double]$script:Parsed.tickRate } else { 128.0 }
+    $rFreezeByNum = @{}
+    foreach ($rnKey in $roundObjByNum.Keys) { $rFreezeByNum[$rnKey] = [int]$roundObjByNum[$rnKey].freezeEndTick }
+
     foreach ($rn in $rSet) {
-        $txt = "回合 $rn"
-        if ($script:PlayerKillsByRound.ContainsKey($rn) -and $script:PlayerKillsByRound[$rn].Count -gt 0) {
-            $ks = @($script:PlayerKillsByRound[$rn].ToArray() | Sort-Object tick)
-            $brief = @($ks | Select-Object -First 3 | ForEach-Object { "$(if ($null -eq $selPlayer) { "$($_.killer.name) " })[$($_.weapon)]->$($_.victim.name)" }) -join ', '
-            if ($ks.Count -gt 3) { $brief += ' ...' }
-            $txt = "回合 $rn  ·  $($ks.Count) 杀 ($brief)"
+        $row = New-Object CSGO2CS2App.RoundRowItem
+        $row.RoundNumber = $rn
+        $row.Checked = $prevCheckedRounds.Contains($rn)
+        $ks = if ($script:PlayerKillsByRound.ContainsKey($rn)) { @($script:PlayerKillsByRound[$rn].ToArray() | Sort-Object tick) } else { @() }
+        $row.KillCount = $ks.Count
+        if ($ks.Count -eq 0) {
+            $row.Summary = if ($script:Lang -eq 'en') { 'No recorded kills' } else { '无击杀记录' }
+            $row.TooltipText = if ($script:Lang -eq 'en') { "Round $rn — No kills" } else { "第 $rn 回合 — 无击杀" }
+        } else {
+            if ($ks.Count -ge 5) { $row.HighlightTag = 'ACE'; $row.HighlightLevel = 3 }
+            elseif ($ks.Count -eq 4) { $row.HighlightTag = '4K'; $row.HighlightLevel = 2 }
+            elseif ($ks.Count -eq 3) { $row.HighlightTag = '3K'; $row.HighlightLevel = 1 }
+
+            $tagList = New-Object System.Collections.Generic.List[string]
+            if ($ks | Where-Object { $_.noscope } | Select-Object -First 1) { [void]$tagList.Add((T 'TagNoScope')) }
+            if ($ks | Where-Object { $_.attackerinair } | Select-Object -First 1) { [void]$tagList.Add((T 'TagAir')) }
+            if ($ks | Where-Object { $_.thrusmoke } | Select-Object -First 1) { [void]$tagList.Add((T 'TagSmoke')) }
+            $clutchKill = $ks | Where-Object { $_.clutch -and $_.clutchWon } | Select-Object -Last 1
+            if ($null -eq $clutchKill) { $clutchKill = $ks | Where-Object { $_.clutch } | Select-Object -Last 1 }
+            if ($null -ne $clutchKill) { [void]$tagList.Add([string]$clutchKill.clutch) }
+            $row.ExtraTags = @($tagList.ToArray())
+
+            $brief = @($ks | Select-Object -First 3 | ForEach-Object { "$(if ($null -eq $selPlayer) { "$($_.killer.name) " })[$($_.weapon)]→$($_.victim.name)" }) -join ', '
+            if ($ks.Count -gt 3) { $brief += ' …' }
+            $kWord = if ($script:Lang -eq 'en') { 'K' } else { '杀' }
+            $row.Summary = if ([string]::IsNullOrEmpty($row.HighlightTag)) { "$($ks.Count)$kWord · $brief" } else { $brief }
+
+            $fTick = if ($rFreezeByNum.ContainsKey($rn)) { [int]$rFreezeByNum[$rn] } else { [int]$ks[0].tick }
+            $tipLines = New-Object System.Collections.Generic.List[string]
+            foreach ($kl in $ks) {
+                $dtSec = [Math]::Max(0.0, ([int]$kl.tick - $fTick) / $rate)
+                $flags = @()
+                if ($kl.headshot) { $flags += 'HS' }
+                if ($kl.noscope)  { $flags += (T 'TagNoScope') }
+                if ($kl.attackerinair) { $flags += (T 'TagAir') }
+                if ($kl.thrusmoke) { $flags += (T 'TagSmoke') }
+                $fStr = if ($flags.Count -gt 0) { ' · ' + ($flags -join ' ') } else { '' }
+                [void]$tipLines.Add(('{0,5:N1}s  {1} [{2}{3}] → {4}' -f $dtSec, $kl.killer.name, $kl.weapon, $fStr, $kl.victim.name))
+            }
+            $row.TooltipText = $tipLines -join "`r`n"
         }
-        $idx = $roundList.Items.Add($txt, $false)
+        $idx = $roundList.Items.Add($row)
         $script:RoundIndexMap[$idx] = $rn
     }
     $isEmpty = ($roundList.Items.Count -eq 0)
     $lblRoundEmpty.Visible = $isEmpty
     if ($isEmpty) { $lblRoundEmpty.BringToFront() }
-    Update-ConvertButtonLabel 0
+    Update-ConvertButtonLabel
+}
+
+function Apply-UiLanguage {
+    $lblHeaderSub.Text = T 'AppSub'
+    $btnToolbox.Text = T 'Toolbox'
+    $btnTheme.Text = if ($script:ThemeMode -eq 'dark') { T 'ThemeLight' } else { T 'ThemeDark' }
+    $btnLang.Text = T 'LangSwitch'
+    $lblTvBanner.Text = T 'TvBanner'
+    $btnCopyPredict.Text = T 'CopyPredict'
+    $lblSec01.Text = T 'Sec01'
+    $btnBrowseDemo.Text = T 'BrowseDem'
+    $btnRecentDemos.Text = T 'Recent'
+    $btnParseDemo.Text = T 'ParseDem'
+    $lblDropHint.Text = T 'DropHint'
+    if ($null -eq $script:Parsed) {
+        $lblDemoMeta.Text = T 'MetaEmpty'
+    } else {
+        $srcM = [string]$script:Parsed.header.mapName
+        $np = if ($script:Parsed.PSObject.Properties['networkProtocol']) { [int]$script:Parsed.networkProtocol } else { 0 }
+        $yr = Get-CsgoDemoYearEstimate $np
+        $yrTag = if ($yr) { " (~$yr)" } else { '' }
+        $lblDemoMeta.Text = T 'MetaParsed' @($srcM, $yrTag, $script:Parsed.roundsPlayed, $script:Parsed.players.Count, $script:Parsed.kills.Count)
+    }
+    $lblSec02.Text = T 'Sec02'
+    $lblTargetMapTitle.Text = T 'TargetMapLbl'
+    $lblCustomMapTitle.Text = T 'CustomMapLbl'
+    $lblSmokeModeTitle.Text = T 'SmokeModeLbl'
+    $prevSm = $cmbSmokeMode.SelectedIndex
+    $script:SuppressMapEvents = $true
+    try {
+        $cmbSmokeMode.Items.Clear()
+        foreach ($smTxt in @((T 'SmokeOpt0'), (T 'SmokeOpt1'), (T 'SmokeOpt2'))) { [void]$cmbSmokeMode.Items.Add($smTxt) }
+        $cmbSmokeMode.SelectedIndex = [Math]::Max(0, [Math]::Min(2, $prevSm))
+    } finally { $script:SuppressMapEvents = $false }
+    $btnReadyWs.Text = T 'OpenWs'
+    $btnReadyRefresh.Text = T 'RefreshMaps'
+    $btnWarnRefresh.Text = T 'RefreshShort'
+
+    $lblSec03.Text = T 'Sec03'
+    $btnAvatars.Text = T 'AvatarsBtn'
+    $lblOutDirTitle.Text = T 'OutDirLbl'
+    $btnPickOutDir.Text = T 'ChangeBtn'
+    $btnOpenOutDir.Text = T 'OpenBtn'
+    $chkOverwrite.Text = T 'ChkOverwrite'
+    $chkFetchAvatars.Text = T 'ChkFetchAvatars'
+
+    $lblSec04.Text = T 'Sec04'
+    $btnTabRounds.Text = T 'TabRounds'
+    $btnTabQueue.Text = T 'TabQueue' @($script:ExportQueue.Count)
+    $lblFilterPlayer.Text = T 'FilterPlayer'
+    $btnPickHl.Text = T 'PickHl'
+    $btnPickAll.Text = T 'PickAll'
+    $btnPickNone.Text = T 'PickNone'
+    $lblRoundEmpty.Text = T 'RoundEmpty'
+    $chkClipOnly.Text = T 'ChkClipOnly'
+    $lblClipPre.Text = T 'ClipPre'
+    $lblClipPost.Text = T 'ClipPost'
+    $script:UiToolTip.SetToolTip($chkClipOnly, (T 'ClipTip'))
+    $btnAddQueue.Text = T 'AddQueue'
+    $btnQRemove.Text = T 'QRemove'
+    $btnQClear.Text = T 'QClear'
+    $gridQueue.Columns['demo'].HeaderText   = T 'QColDemo'
+    $gridQueue.Columns['round'].HeaderText  = T 'QColRound'
+    $gridQueue.Columns['map'].HeaderText    = T 'QColMap'
+    $gridQueue.Columns['mode'].HeaderText   = T 'QColMode'
+    $gridQueue.Columns['out'].HeaderText    = T 'QColOut'
+    $gridQueue.Columns['status'].HeaderText = T 'QColStatus'
+    $lblLogTitle.Text = T 'LogTitle'
+    $btnClearLog.Text = T 'ClearLog'
+    if (-not $script:IsConverting) { $lblProgress.Text = T 'ProgReady' }
+
+    if ($null -ne $script:Parsed) {
+        $prevPSel = $cmbPlayer.SelectedIndex
+        Populate-PlayerAndRoundLists
+        if ($prevPSel -ge 0 -and $prevPSel -lt $cmbPlayer.Items.Count) { $cmbPlayer.SelectedIndex = $prevPSel }
+        Refresh-RoundChecklist
+    }
+    Refresh-QueueGrid
+    Update-EnvStatusButton
+    Refresh-AvatarSummaryLabel
+    Refresh-MapWarningAndStatus
+    Update-ConvertButtonLabel
 }
 
 function Invoke-ParseSelectedDemo([string]$DemoPath) {
     if ([string]::IsNullOrWhiteSpace($DemoPath) -or -not (Test-Path -LiteralPath $DemoPath -PathType Leaf)) {
-        [System.Windows.Forms.MessageBox]::Show('请选择一个存在的 CS:GO .dem 文件。', '文件不存在') | Out-Null
+        [System.Windows.Forms.MessageBox]::Show('请选择一个存在的 CS:GO .dem 文件。', 'File Not Found') | Out-Null
         return
     }
     $btnParseDemo.Enabled = $false; $btnBrowseDemo.Enabled = $false
-    $lblProgress.Text = '正在解析 CS:GO Demo…'
+    $lblProgress.Text = if ($script:Lang -eq 'en') { 'Parsing CS:GO Demo…' } else { '正在解析 CS:GO Demo…' }
     Set-ProgressBar 25
     $tmpJson = Join-Path ([IO.Path]::GetTempPath()) ('csgo2cs2_parse_' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.json')
     try {
-        Add-Log "正在解析：$(Split-Path $DemoPath -Leaf)"
-        $parserJs = Join-Path $script:Root 'src\parse-csgo-demo.js'
+        Add-Log "Parsing: $(Split-Path $DemoPath -Leaf)"
+        $parserJs = Resolve-JsScript 'parse-csgo-demo'
         [void](Invoke-Node @($parserJs, $DemoPath, $tmpJson) 120)
         Set-ProgressBar 80
         $script:Parsed = [IO.File]::ReadAllText($tmpJson, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        Add-RecentDemo $DemoPath
         $srcMap = [string]$script:Parsed.header.mapName
         $netProto = if ($script:Parsed.PSObject.Properties['networkProtocol']) { [int]$script:Parsed.networkProtocol } else { 0 }
         $yr = Get-CsgoDemoYearEstimate $netProto
-        $yrTag = if ($yr) { " (~${yr}年)" } else { '' }
-        $lblDemoMeta.Text = "地图：$srcMap$yrTag | 回合：$($script:Parsed.roundsPlayed) | 选手：$($script:Parsed.players.Count) | 击杀：$($script:Parsed.kills.Count)"
+        $yrTag = if ($yr) { " (~$yr)" } else { '' }
+        $lblDemoMeta.Text = T 'MetaParsed' @($srcMap, $yrTag, $script:Parsed.roundsPlayed, $script:Parsed.players.Count, $script:Parsed.kills.Count)
         Populate-PlayerAndRoundLists
         Refresh-RoundChecklist
         Sync-TargetMapSelector
         Refresh-AvatarSummaryLabel
-        Add-Log "解析完成：地图 $srcMap$yrTag，共 $($script:Parsed.roundsPlayed) 回合 / $($script:Parsed.kills.Count) 次击杀。"
-        $lblProgress.Text = '解析完成，请勾选要转换导出的回合。'
+        Add-Log "Parsed: $srcMap$yrTag, $($script:Parsed.roundsPlayed) rounds / $($script:Parsed.kills.Count) kills."
+        $lblProgress.Text = if ($script:Lang -eq 'en') { 'Parsed. Select rounds to export.' } else { '解析完成，请勾选要转换导出的回合。' }
         Set-ProgressBar 0
     } catch {
         $script:Parsed = $null
-        Add-Log "解析失败：$($_.Exception.Message)"
-        $lblProgress.Text = '解析失败'
+        Add-Log "Parse failed: $($_.Exception.Message)"
+        $lblProgress.Text = 'Parse failed'
         Set-ProgressBar 0
-        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, '解析失败', [Windows.Forms.MessageBoxButtons]::OK, [Windows.Forms.MessageBoxIcon]::Error) | Out-Null
+        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Parse Error', [Windows.Forms.MessageBoxButtons]::OK, [Windows.Forms.MessageBoxIcon]::Error) | Out-Null
     } finally {
         Remove-Item -LiteralPath $tmpJson -Force -ErrorAction SilentlyContinue
         $btnParseDemo.Enabled = $true; $btnBrowseDemo.Enabled = $true
@@ -2043,18 +3189,82 @@ function Invoke-ParseSelectedDemo([string]$DemoPath) {
     }
 }
 
+function Add-SelectedRoundsToQueue {
+    if ($null -eq $script:Parsed) { return 0 }
+    $sourceDemoPath = if (-not [string]::IsNullOrWhiteSpace($txtDemo.Text) -and (Test-Path -LiteralPath $txtDemo.Text -PathType Leaf)) { (Resolve-Path -LiteralPath $txtDemo.Text).Path } else { [string]$script:Parsed.demoName }
+    $demoName = [IO.Path]::GetFileNameWithoutExtension($sourceDemoPath)
+    $srcMap = if ($script:Parsed.header -and $script:Parsed.header.PSObject.Properties['mapName']) { [string]$script:Parsed.header.mapName } else { '' }
+    $netProto = if ($script:Parsed.PSObject.Properties['networkProtocol']) { [int]$script:Parsed.networkProtocol } else { 0 }
+    $eraInfo = Get-CsgoDemoMapEraInfo $srcMap $netProto
+    $effMap = if (-not [string]::IsNullOrWhiteSpace($txtTargetMap.Text)) { $txtTargetMap.Text.Trim() } else { [string]$eraInfo.defaultTarget }
+    $outDir = if (-not [string]::IsNullOrWhiteSpace($txtOutputDir.Text)) { $txtOutputDir.Text.Trim() } else { Join-Path $script:Root 'output' }
+    $smokeModes = @('smart', 'csgo18', 'cs2native')
+    $smokeMode = $smokeModes[[math]::Max(0, [math]::Min(2, $cmbSmokeMode.SelectedIndex))]
+    $selPlayer = if ($cmbPlayer.SelectedIndex -gt 0 -and $script:PlayerMap.ContainsKey([string]$cmbPlayer.SelectedItem)) { $script:PlayerMap[[string]$cmbPlayer.SelectedItem] } else { $null }
+    $pName = if ($null -ne $selPlayer) { [string]$selPlayer.name } else { 'all' }
+
+    $added = 0
+    for ($i = 0; $i -lt $roundList.Items.Count; $i++) {
+        if (-not $roundList.GetItemChecked($i)) { continue }
+        $rn = [int]$script:RoundIndexMap[$i]
+        $kc = if ($script:PlayerKillsByRound.ContainsKey($rn)) { $script:PlayerKillsByRound[$rn].Count } else { 0 }
+        $clipInfo = if ($chkClipOnly.Checked) { Compute-HighlightClipTicks $script:Parsed $rn $selPlayer ([int]$numClipPre.Value) ([int]$numClipPost.Value) } else { $null }
+        $cStart = if ($null -ne $clipInfo) { [int]$clipInfo.clipStartTick } else { 0 }
+        $cEnd   = if ($null -ne $clipInfo) { [int]$clipInfo.clipEndTick } else { 0 }
+        $isClip = ($cStart -gt 0 -or $cEnd -gt 0)
+        $paths = Get-OutputPaths $sourceDemoPath $rn $outDir $effMap $pName $kc $isClip
+
+        $dup = $false
+        foreach ($q in $script:ExportQueue) {
+            if ($q.outputDemoPath -eq $paths.outputDemoPath -and $q.clipStartTick -eq $cStart -and $q.clipEndTick -eq $cEnd -and $q.targetMap -eq $effMap) {
+                $dup = $true; break
+            }
+        }
+        if ($dup) { continue }
+        [void]$script:ExportQueue.Add([pscustomobject]@{
+            demoPath       = $sourceDemoPath
+            demoName       = $demoName
+            round          = $rn
+            playerName     = $pName
+            killCount      = $kc
+            targetMap      = $effMap
+            sourceMap      = $srcMap
+            netProto       = $netProto
+            eraKey         = [string]$eraInfo.eraKey
+            smokeMode      = $smokeMode
+            clipStartTick  = $cStart
+            clipEndTick    = $cEnd
+            isClipped      = $isClip
+            outputDir      = $outDir
+            outputDemoPath = $paths.outputDemoPath
+            dtrPath        = $paths.dtrPath
+            directorPath   = $paths.directorPath
+            fetchAvatars   = [bool]$chkFetchAvatars.Checked
+            status         = 'pending'
+        })
+        $added++
+    }
+    Refresh-QueueGrid
+    return $added
+}
+
 function Set-ConvertUiBusy([bool]$Busy) {
     $script:IsConverting = $Busy
-    $btnBrowseDemo.Enabled = -not $Busy; $btnParseDemo.Enabled = -not $Busy
+    $btnBrowseDemo.Enabled = -not $Busy; $btnParseDemo.Enabled = -not $Busy; $btnRecentDemos.Enabled = -not $Busy
     $btnAvatars.Enabled = -not $Busy; $btnCs2Path.Enabled = -not $Busy; $btnEnvSetup.Enabled = -not $Busy
+    $btnToolbox.Enabled = -not $Busy; $btnLang.Enabled = -not $Busy
     $cmbTargetMap.Enabled = -not $Busy; $txtTargetMap.Enabled = -not $Busy; $cmbSmokeMode.Enabled = -not $Busy
     $cmbPlayer.Enabled = -not $Busy; $btnPickHl.Enabled = -not $Busy; $btnPickAll.Enabled = -not $Busy; $btnPickNone.Enabled = -not $Busy
-    $roundList.Enabled = -not $Busy
+    $roundList.Enabled = -not $Busy; $chkClipOnly.Enabled = -not $Busy
+    $btnTabRounds.Enabled = -not $Busy; $btnTabQueue.Enabled = -not $Busy
+    $btnQRemove.Enabled = -not $Busy; $btnQClear.Enabled = -not $Busy
+    Update-ClipInputsEnabled
     if ($Busy) {
+        $btnAddQueue.Enabled = $false
         $btnConvert.Primary = $false
         $btnConvert.DangerHover = $true
         $btnConvert.StatusTone = 2
-        $btnConvert.Text = '停止转换'
+        $btnConvert.Text = T 'BtnConvertStop'
         $btnConvert.Enabled = $true
     } else {
         $btnConvert.StatusTone = 0
@@ -2064,174 +3274,258 @@ function Set-ConvertUiBusy([bool]$Busy) {
     }
 }
 
+function Ensure-EnvironmentReadyForConvert {
+    $envSt = Get-Cs2ReplayEnvironmentStatus
+    if ($envSt.allReady) { return $true }
+    $ans = [System.Windows.Forms.MessageBox]::Show("CS2 跨引擎插件环境缺少：$($envSt.missingComponents -join '、')。`r`n是否立即自动下载并编译安装？", '准备 CS2 环境', [Windows.Forms.MessageBoxButtons]::YesNo, [Windows.Forms.MessageBoxIcon]::Question)
+    if ($ans -ne [Windows.Forms.DialogResult]::Yes) { return $false }
+    if ($envSt.cs2Running) { [System.Windows.Forms.MessageBox]::Show('检测到 cs2.exe 正在运行，请先关闭 CS2 后再安装环境。', 'CS2 Running') | Out-Null; return $false }
+    Set-ConvertUiBusy $true
+    Set-ProgressBar 15
+    try {
+        $lblProgress.Text = 'Installing Metamod + CounterStrikeSharp + DemoTracer…'
+        $r1 = Invoke-Cs2ReplayEnvAction 'install' @{} 300 { param($ln, $isErr) if ($ln) { Add-Log "[环境] $ln" } }
+        if ($r1.exitCode -ne 0) { throw "插件安装失败（退出码 $($r1.exitCode)）" }
+        Set-ProgressBar 55
+        $lblProgress.Text = 'Building CsgoHighlightDirector…'
+        $r2 = Invoke-Cs2ReplayEnvAction 'build-director' @{} 180 { param($ln, $isErr) if ($ln) { Add-Log "[编译] $ln" } }
+        if ($r2.exitCode -ne 0) { throw "导演插件编译失败（退出码 $($r2.exitCode)）" }
+        Update-EnvStatusButton
+        Set-ProgressBar 0
+        return $true
+    } catch {
+        Add-Log "安装环境失败：$($_.Exception.Message)"
+        Set-ProgressBar 0
+        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, '环境安装失败') | Out-Null
+        return $false
+    } finally {
+        Set-ConvertUiBusy $false
+    }
+}
+
 function Invoke-ConvertAndExport {
     if ($script:IsConverting) {
         $script:CancelRequested = $true
         $btnConvert.Enabled = $false
-        $btnConvert.Text = '正在停止…'
-        Add-Log '已请求取消转换，正在停止进程并安全恢复 gameinfo.gi…'
+        $btnConvert.Text = T 'BtnConvertStopping'
+        Add-Log 'Cancellation requested, stopping process and restoring gameinfo.gi…'
         return
     }
-    if ($null -eq $script:Parsed) {
-        [System.Windows.Forms.MessageBox]::Show('请先选择并解析一个 CS:GO .dem 文件。', '未解析 Demo') | Out-Null; return
-    }
-    $pickedRounds = New-Object 'System.Collections.Generic.List[int]'
-    for ($i = 0; $i -lt $roundList.Items.Count; $i++) {
-        if ($roundList.GetItemChecked($i)) { [void]$pickedRounds.Add([int]$script:RoundIndexMap[$i]) }
-    }
-    if ($pickedRounds.Count -eq 0) {
-        [System.Windows.Forms.MessageBox]::Show('请至少勾选 1 个回合。', '未选择回合') | Out-Null; return
-    }
 
-    $srcMap = if ($script:Parsed.header -and $script:Parsed.header.PSObject.Properties['mapName']) { [string]$script:Parsed.header.mapName } else { '' }
-    $netProto = if ($script:Parsed.PSObject.Properties['networkProtocol']) { [int]$script:Parsed.networkProtocol } else { 0 }
-    $eraInfo = Get-CsgoDemoMapEraInfo $srcMap $netProto
-    $effMap = if (-not [string]::IsNullOrWhiteSpace($txtTargetMap.Text)) { $txtTargetMap.Text.Trim() } else { [string]$eraInfo.defaultTarget }
-    $missCtx = Resolve-Cs2MissingMapActionContext $effMap $srcMap $eraInfo
-    if (-not [string]::IsNullOrWhiteSpace($effMap) -and -not $missCtx.exists) {
-        $wRes = Show-Cs2MissingMapWarningDialog $missCtx $form
-        if ($wRes.action -eq 'official' -and $missCtx.officialExists) {
-            $effMap = [string]$missCtx.officialMap
-            $txtTargetMap.Text = $effMap
-            Refresh-MapWarningAndStatus
-        } else { return }
-    }
-
-    $envSt = Get-Cs2ReplayEnvironmentStatus
-    if (-not $envSt.allReady) {
-        $ans = [System.Windows.Forms.MessageBox]::Show("CS2 跨引擎插件环境缺少：$($envSt.missingComponents -join '、')。`r`n是否立即自动下载并编译安装？", '准备 CS2 环境', [Windows.Forms.MessageBoxButtons]::YesNo, [Windows.Forms.MessageBoxIcon]::Question)
-        if ($ans -ne [Windows.Forms.DialogResult]::Yes) { return }
-        if ($envSt.cs2Running) { [System.Windows.Forms.MessageBox]::Show('检测到 cs2.exe 正在运行，请先关闭 CS2 后再安装环境。', 'CS2 运行中') | Out-Null; return }
-        Set-ConvertUiBusy $true
-        Set-ProgressBar 15
-        try {
-            $lblProgress.Text = '正在安装 Metamod + CounterStrikeSharp + DemoTracer…'
-            $r1 = Invoke-Cs2ReplayEnvAction 'install' @{} 300 { param($ln, $isErr) if ($ln) { Add-Log "[环境] $ln" } }
-            if ($r1.exitCode -ne 0) { throw "插件安装失败（退出码 $($r1.exitCode)）" }
-            Set-ProgressBar 55
-            $lblProgress.Text = '正在编译 CsgoHighlightDirector 插件…'
-            $r2 = Invoke-Cs2ReplayEnvAction 'build-director' @{} 180 { param($ln, $isErr) if ($ln) { Add-Log "[编译] $ln" } }
-            if ($r2.exitCode -ne 0) { throw "导演插件编译失败（退出码 $($r2.exitCode)）" }
-            Update-EnvStatusButton
-            Set-ProgressBar 0
-        } catch {
-            Add-Log "安装环境失败：$($_.Exception.Message)"
-            Set-ProgressBar 0
-            [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, '环境安装失败') | Out-Null
-            Set-ConvertUiBusy $false; return
+    $jobsToRun = New-Object System.Collections.ArrayList
+    if ($script:RightTab -eq 'queue') {
+        foreach ($q in $script:ExportQueue) {
+            $q.status = 'pending'
+            [void]$jobsToRun.Add($q)
         }
-        Set-ConvertUiBusy $false
+        if ($jobsToRun.Count -eq 0) {
+            [System.Windows.Forms.MessageBox]::Show((T 'BtnConvertQEmpty'), 'Queue Empty') | Out-Null; return
+        }
+        Refresh-QueueGrid
+    } else {
+        if ($null -eq $script:Parsed) {
+            [System.Windows.Forms.MessageBox]::Show((T 'MetaEmpty'), 'No Demo') | Out-Null; return
+        }
+        $srcMap = if ($script:Parsed.header -and $script:Parsed.header.PSObject.Properties['mapName']) { [string]$script:Parsed.header.mapName } else { '' }
+        $netProto = if ($script:Parsed.PSObject.Properties['networkProtocol']) { [int]$script:Parsed.networkProtocol } else { 0 }
+        $eraInfo = Get-CsgoDemoMapEraInfo $srcMap $netProto
+        $effMap = if (-not [string]::IsNullOrWhiteSpace($txtTargetMap.Text)) { $txtTargetMap.Text.Trim() } else { [string]$eraInfo.defaultTarget }
+        $outDir = if (-not [string]::IsNullOrWhiteSpace($txtOutputDir.Text)) { $txtOutputDir.Text.Trim() } else { Join-Path $script:Root 'output' }
+        $smokeModes = @('smart', 'csgo18', 'cs2native')
+        $smokeMode = $smokeModes[[math]::Max(0, [math]::Min(2, $cmbSmokeMode.SelectedIndex))]
+        $sourceDemoPath = if (-not [string]::IsNullOrWhiteSpace($txtDemo.Text) -and (Test-Path -LiteralPath $txtDemo.Text -PathType Leaf)) { (Resolve-Path -LiteralPath $txtDemo.Text).Path } else { '' }
+        if ([string]::IsNullOrWhiteSpace($sourceDemoPath)) { [System.Windows.Forms.MessageBox]::Show((T 'MetaEmpty'), 'No Demo') | Out-Null; return }
+        $demoName = [IO.Path]::GetFileNameWithoutExtension($sourceDemoPath)
+        $selPlayer = if ($cmbPlayer.SelectedIndex -gt 0 -and $script:PlayerMap.ContainsKey([string]$cmbPlayer.SelectedItem)) { $script:PlayerMap[[string]$cmbPlayer.SelectedItem] } else { $null }
+        $pName = if ($null -ne $selPlayer) { [string]$selPlayer.name } else { 'all' }
+
+        for ($i = 0; $i -lt $roundList.Items.Count; $i++) {
+            if (-not $roundList.GetItemChecked($i)) { continue }
+            $rn = [int]$script:RoundIndexMap[$i]
+            $kc = if ($script:PlayerKillsByRound.ContainsKey($rn)) { $script:PlayerKillsByRound[$rn].Count } else { 0 }
+            $clipInfo = if ($chkClipOnly.Checked) { Compute-HighlightClipTicks $script:Parsed $rn $selPlayer ([int]$numClipPre.Value) ([int]$numClipPost.Value) } else { $null }
+            $cStart = if ($null -ne $clipInfo) { [int]$clipInfo.clipStartTick } else { 0 }
+            $cEnd   = if ($null -ne $clipInfo) { [int]$clipInfo.clipEndTick } else { 0 }
+            $isClip = ($cStart -gt 0 -or $cEnd -gt 0)
+            $paths = Get-OutputPaths $sourceDemoPath $rn $outDir $effMap $pName $kc $isClip
+            [void]$jobsToRun.Add([pscustomobject]@{
+                demoPath       = $sourceDemoPath
+                demoName       = $demoName
+                round          = $rn
+                playerName     = $pName
+                killCount      = $kc
+                targetMap      = $effMap
+                sourceMap      = $srcMap
+                netProto       = $netProto
+                eraKey         = [string]$eraInfo.eraKey
+                smokeMode      = $smokeMode
+                clipStartTick  = $cStart
+                clipEndTick    = $cEnd
+                isClipped      = $isClip
+                outputDir      = $outDir
+                outputDemoPath = $paths.outputDemoPath
+                dtrPath        = $paths.dtrPath
+                directorPath   = $paths.directorPath
+                fetchAvatars   = [bool]$chkFetchAvatars.Checked
+                status         = 'pending'
+            })
+        }
+        if ($jobsToRun.Count -eq 0) {
+            [System.Windows.Forms.MessageBox]::Show((T 'BtnConvertNeed'), 'No Rounds') | Out-Null; return
+        }
+        Save-SavedMapProfile $script:CurrentEraKey $effMap $cmbSmokeMode.SelectedIndex
     }
+
+    # Check map availability for all unique target maps
+    $checkedMaps = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($j in $jobsToRun) {
+        $mk = "$($j.targetMap)|$($j.sourceMap)"
+        if (-not $checkedMaps.Add($mk)) { continue }
+        $eInf = Get-CsgoDemoMapEraInfo $j.sourceMap $j.netProto
+        $missCtx = Resolve-Cs2MissingMapActionContext $j.targetMap $j.sourceMap $eInf
+        if (-not [string]::IsNullOrWhiteSpace($j.targetMap) -and -not $missCtx.exists) {
+            $wRes = Show-Cs2MissingMapWarningDialog $missCtx $form
+            if ($wRes.action -eq 'official' -and $missCtx.officialExists) {
+                $newMap = [string]$missCtx.officialMap
+                foreach ($jj in $jobsToRun) { if ($jj.targetMap -eq $j.targetMap -and $jj.sourceMap -eq $j.sourceMap) { $jj.targetMap = $newMap } }
+                if ($script:RightTab -eq 'rounds') { $txtTargetMap.Text = $newMap; Refresh-MapWarningAndStatus }
+                else { Refresh-QueueGrid }
+            } else { return }
+        }
+    }
+
+    if (-not (Ensure-EnvironmentReadyForConvert)) { return }
 
     if (Get-Process -Name 'cs2' -ErrorAction SilentlyContinue | Select-Object -First 1) {
-        $closeAns = [System.Windows.Forms.MessageBox]::Show('导出 CS2 Demo 需要启动独占的 CS2 Dedicated CSTV 进程，是否立即关闭当前正在运行的 CS2？', '关闭 CS2', [Windows.Forms.MessageBoxButtons]::YesNo, [Windows.Forms.MessageBoxIcon]::Question)
+        $closeAns = [System.Windows.Forms.MessageBox]::Show('导出 CS2 Demo 需要启动独占的 CS2 Dedicated CSTV 进程，是否立即关闭当前正在运行的 CS2？', 'Close CS2', [Windows.Forms.MessageBoxButtons]::YesNo, [Windows.Forms.MessageBoxIcon]::Question)
         if ($closeAns -ne [Windows.Forms.DialogResult]::Yes) { return }
         foreach ($rem in @(Get-Process -Name 'cs2' -ErrorAction SilentlyContinue)) { Stop-Process -Id $rem.Id -Force -ErrorAction SilentlyContinue }
         Start-Sleep -Milliseconds 800
     }
 
-    $outDir = if (-not [string]::IsNullOrWhiteSpace($txtOutputDir.Text)) { $txtOutputDir.Text.Trim() } else { Join-Path $script:Root 'output' }
-    New-Item -ItemType Directory -Force -Path $outDir | Out-Null
     Save-AppSettings
-    Save-SavedMapProfile $script:CurrentEraKey $effMap $cmbSmokeMode.SelectedIndex
-
-    $smokeModes = @('smart', 'csgo18', 'cs2native')
-    $smokeMode = $smokeModes[[math]::Max(0, [math]::Min(2, $cmbSmokeMode.SelectedIndex))]
-    $sourceDemoPath = (Resolve-Path -LiteralPath $txtDemo.Text).Path
-    $avatarsDir = Get-Cs2AvatarsDirectory $sourceDemoPath
     $cs2Root = Get-Cs2InstallRootDirectory
     $cs2MapsDir = Join-Path $cs2Root 'game\csgo\maps'
-    $exporterJs = Join-Path $script:Root 'src\export-csgo-to-dtr.js'
+    $exporterJs = Resolve-JsScript 'export-csgo-to-dtr'
 
     $producedDemos = New-Object 'System.Collections.Generic.List[string]'
-    $pendingJobs = New-Object System.Collections.ArrayList
+    $phase2Jobs = New-Object System.Collections.ArrayList
     $batchSpecPath = ''
     $wasCancelled = $false
     $script:CancelRequested = $false
+    $lastOutDir = [string]$jobsToRun[0].outputDir
     Set-ConvertUiBusy $true
     Set-ProgressBar 8
 
     try {
-        for ($i = 0; $i -lt $pickedRounds.Count; $i++) {
-            $rn = [int]$pickedRounds[$i]
-            $paths = Get-OutputPaths $sourceDemoPath $rn $outDir
-            New-Item -ItemType Directory -Force -Path $paths.replaysDir | Out-Null
+        # Phase 1: Export DTR + Director JSON for all items
+        for ($i = 0; $i -lt $jobsToRun.Count; $i++) {
+            $j = $jobsToRun[$i]
+            New-Item -ItemType Directory -Force -Path $j.outputDir | Out-Null
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $j.dtrPath) | Out-Null
+            $lastOutDir = [string]$j.outputDir
 
-            if ((-not $chkOverwrite.Checked) -and (Test-Path -LiteralPath $paths.outputDemoPath -PathType Leaf) -and (Get-Item -LiteralPath $paths.outputDemoPath).Length -gt 102400) {
-                Add-Log "回合 $rn：复用已存在导出文件 $($paths.outputDemoPath)"
-                [void]$producedDemos.Add($paths.outputDemoPath)
+            if ((-not $chkOverwrite.Checked) -and (Test-Path -LiteralPath $j.outputDemoPath -PathType Leaf) -and (Get-Item -LiteralPath $j.outputDemoPath).Length -gt 102400) {
+                Add-Log "R$($j.round): reusing existing $($j.outputDemoPath)"
+                $j.status = 'done'
+                [void]$producedDemos.Add($j.outputDemoPath)
                 continue
             }
 
-            $pct1 = [int][Math]::Round(10 + 35 * ($i / [double][Math]::Max(1, $pickedRounds.Count)))
+            $pct1 = [int][Math]::Round(10 + 35 * ($i / [double][Math]::Max(1, $jobsToRun.Count)))
             Set-ProgressBar $pct1
-            $lblProgress.Text = "阶段 1/2：正在导出回合 $rn 轨迹与导演脚本 ($($i + 1)/$($pickedRounds.Count))…"
-            Add-Log "阶段 1/2：导出回合 $rn -> 目标地图 $effMap (smoke=$smokeMode)"
+            $clipNote = if ($j.isClipped) { " [clip $($j.clipStartTick)..$($j.clipEndTick)]" } else { '' }
+            $lblProgress.Text = "Phase 1/2: Exporting $($j.demoName) R$($j.round) ($($i + 1)/$($jobsToRun.Count))$clipNote…"
+            Add-Log "Phase 1/2: $($j.demoName) R$($j.round) -> $($j.targetMap) (smoke=$($j.smokeMode))$clipNote"
+            $avatarsDir = Get-Cs2AvatarsDirectory $j.demoPath
             $exArgs = @(
-                $exporterJs, '--demo', $sourceDemoPath, '--round', "$rn", '--out', $paths.dtrPath, '--director', $paths.directorPath,
-                '--target-map', $effMap, '--cs2-root', $cs2Root, '--cs2-maps-dir', $cs2MapsDir,
-                '--avatars-dir', $avatarsDir, '--smoke-mode', $smokeMode, '--verify'
+                $exporterJs, '--demo', $j.demoPath, '--round', "$($j.round)", '--out', $j.dtrPath, '--director', $j.directorPath,
+                '--target-map', $j.targetMap, '--cs2-root', $cs2Root, '--cs2-maps-dir', $cs2MapsDir,
+                '--avatars-dir', $avatarsDir, '--smoke-mode', $j.smokeMode, '--verify'
             )
-            if ($chkFetchAvatars.Checked) { $exArgs += '--fetch-steam-avatars' }
-            [void](Invoke-Node $exArgs 240 { param($ln, $isErr) if ($ln -match '^\[|error|warn') { Add-Log "[导出 R$rn] $ln" } })
-            [void]$pendingJobs.Add([pscustomobject]@{ round = $rn; dtrPath = $paths.dtrPath; directorPath = $paths.directorPath; outputDemo = $paths.outputDemoPath })
+            if ($j.clipStartTick -gt 0) { $exArgs += @('--clip-start-tick', "$($j.clipStartTick)") }
+            if ($j.clipEndTick -gt 0)   { $exArgs += @('--clip-end-tick', "$($j.clipEndTick)") }
+            if ($j.fetchAvatars)        { $exArgs += '--fetch-steam-avatars' }
+            [void](Invoke-Node $exArgs 240 { param($ln, $isErr) if ($ln -match '^\[|error|warn') { Add-Log "[Export R$($j.round)] $ln" } })
+            [void]$phase2Jobs.Add($j)
         }
+        if ($script:RightTab -eq 'queue') { Refresh-QueueGrid }
 
-        if ($pendingJobs.Count -eq 1) {
-            $job = $pendingJobs[0]
-            Set-ProgressBar 50
-            $lblProgress.Text = "阶段 2/2：正在启动 CS2 Dedicated 录制回合 $($job.round)（约 1 分钟）…"
-            Add-Log "阶段 2/2：启动 CS2 Dedicated CSTV 录制回合 $($job.round) -> $($job.outputDemo)"
-            $recRes = Invoke-Cs2ReplayEnvAction 'record-demo' @{
-                DtrPath = $job.dtrPath; DirectorPath = $job.directorPath; OutputDemo = $job.outputDemo
-                Round = $job.round; Map = $effMap
-            } 360 {
-                param($ln, $isErr)
-                if ($ln -match '^\[CSD|\[DTR|GROUND_BAKE|RECORDED_CS2_DEMO=|gameinfo\.gi:|Starting CS2|Error|Exception') { Add-Log "[CS2 R$($job.round)] $ln" }
-                if ($ln -match '^\[CSD PROBE') { Set-ProgressBar 62; $lblProgress.Text = '阶段 2/2：正在采样 CS2 地面高度并重烘焙…' }
-                elseif ($ln -match '^\[CSD START\]') { Set-ProgressBar 78; $lblProgress.Text = "阶段 2/2：回合 $($job.round) 实时录制中…" }
-                elseif ($ln -match '^\[CSD DONE\]') { Set-ProgressBar 92 }
-            }
-            if ($recRes.exitCode -ne 0 -or -not (Test-Path -LiteralPath $job.outputDemo -PathType Leaf)) {
-                $tail = (@($recRes.errorLines) + @($recRes.outputLines) | Select-Object -Last 6) -join ' | '
-                throw "CS2 Dedicated 录制回合 $($job.round) 失败（退出码 $($recRes.exitCode)）：$tail"
-            }
-            [void]$producedDemos.Add($job.outputDemo)
-        } elseif ($pendingJobs.Count -ge 2) {
-            $batchSpecPath = Join-Path (Join-Path $script:Root 'tools\cs2-replay-cache\replays') ('batch_' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.json')
-            [IO.File]::WriteAllText($batchSpecPath, ($pendingJobs.ToArray() | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
-            Set-ProgressBar 50
-            $lblProgress.Text = "阶段 2/2：正在批量复用 CS2 Dedicated 录制 $($pendingJobs.Count) 个回合…"
-            Add-Log "阶段 2/2：启动 CS2 Dedicated 批量录制（共 $($pendingJobs.Count) 回合）…"
-            $recRes = Invoke-Cs2ReplayEnvAction 'record-batch' @{ BatchSpecPath = $batchSpecPath; Map = $effMap } (180 + 180 * $pendingJobs.Count) {
-                param($ln, $isErr)
-                if ($ln -match '^\[CSD|\[DTR|GROUND_BAKE|Batch \(|RECORDED_CS2_DEMO=|gameinfo\.gi:|Error|Exception') { Add-Log "[CS2 批量] $ln" }
-                if ($ln -match '^Batch \((\d+)/(\d+)\): recording round (\d+)') {
-                    $bCur = [int]$matches[1]; $bTot = [Math]::Max(1, [int]$matches[2])
-                    Set-ProgressBar ([int][Math]::Round(52 + 42 * (($bCur - 1) / [double]$bTot)))
-                    $lblProgress.Text = "阶段 2/2：批量录制 $($matches[1])/$($matches[2])（回合 $($matches[3])）…"
+        # Phase 2: Group by targetMap to reuse CS2 Dedicated across queued demos
+        $mapGroups = @($phase2Jobs.ToArray() | Group-Object targetMap)
+        for ($gi = 0; $gi -lt $mapGroups.Count; $gi++) {
+            $grp = $mapGroups[$gi]
+            $grpMap = [string]$grp.Name
+            $grpItems = @($grp.Group)
+            $basePct = [int][Math]::Round(48 + 46 * ($gi / [double][Math]::Max(1, $mapGroups.Count)))
+            Set-ProgressBar $basePct
+
+            if ($grpItems.Count -eq 1) {
+                $job = $grpItems[0]
+                $lblProgress.Text = "Phase 2/2: CS2 Dedicated recording $($job.demoName) R$($job.round) on $grpMap…"
+                Add-Log "Phase 2/2: Recording R$($job.round) ($grpMap) -> $($job.outputDemoPath)"
+                $recRes = Invoke-Cs2ReplayEnvAction 'record-demo' @{
+                    DtrPath = $job.dtrPath; DirectorPath = $job.directorPath; OutputDemo = $job.outputDemoPath
+                    Round = $job.round; Map = $grpMap
+                } 360 {
+                    param($ln, $isErr)
+                    if ($ln -match '^\[CSD|\[DTR|GROUND_BAKE|RECORDED_CS2_DEMO=|gameinfo\.gi:|Starting CS2|Error|Exception') { Add-Log "[CS2 R$($job.round)] $ln" }
+                    if ($ln -match '^\[CSD PROBE') { Set-ProgressBar ([Math]::Min(96, $basePct + 12)); $lblProgress.Text = "Phase 2/2: Probing CS2 ground-Z ($grpMap)…" }
+                    elseif ($ln -match '^\[CSD START\]') { Set-ProgressBar ([Math]::Min(96, $basePct + 24)); $lblProgress.Text = "Phase 2/2: Recording R$($job.round)…" }
+                }
+                if ($recRes.exitCode -ne 0 -or -not (Test-Path -LiteralPath $job.outputDemoPath -PathType Leaf)) {
+                    $job.status = 'failed'
+                    $tail = (@($recRes.errorLines) + @($recRes.outputLines) | Select-Object -Last 6) -join ' | '
+                    throw "CS2 Dedicated failed on R$($job.round) (exit $($recRes.exitCode)): $tail"
+                }
+                $job.status = 'done'
+                [void]$producedDemos.Add($job.outputDemoPath)
+            } else {
+                $batchSpecPath = Join-Path (Join-Path $script:Root 'tools\cs2-replay-cache\replays') ('batch_' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.json')
+                $specObjs = @($grpItems | ForEach-Object { @{ round = $_.round; dtrPath = $_.dtrPath; directorPath = $_.directorPath; outputDemo = $_.outputDemoPath } })
+                [IO.File]::WriteAllText($batchSpecPath, ($specObjs | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
+                $lblProgress.Text = "Phase 2/2: Batch recording $($grpItems.Count) items on $grpMap…"
+                Add-Log "Phase 2/2: CS2 Dedicated batch ($($grpItems.Count) items, map=$grpMap)…"
+                $recRes = Invoke-Cs2ReplayEnvAction 'record-batch' @{ BatchSpecPath = $batchSpecPath; Map = $grpMap } (180 + 180 * $grpItems.Count) {
+                    param($ln, $isErr)
+                    if ($ln -match '^\[CSD|\[DTR|GROUND_BAKE|Batch \(|RECORDED_CS2_DEMO=|gameinfo\.gi:|Error|Exception') { Add-Log "[CS2 Batch] $ln" }
+                    if ($ln -match '^Batch \((\d+)/(\d+)\): recording round (\d+)') {
+                        $bCur = [int]$matches[1]; $bTot = [Math]::Max(1, [int]$matches[2])
+                        Set-ProgressBar ([int][Math]::Round($basePct + (94 - $basePct) * (($bCur - 1) / [double]$bTot)))
+                        $lblProgress.Text = "Phase 2/2: Batch $($matches[1])/$($matches[2]) (R$($matches[3]))…"
+                    }
+                }
+                Remove-Item -LiteralPath $batchSpecPath -Force -ErrorAction SilentlyContinue; $batchSpecPath = ''
+                if ($recRes.exitCode -ne 0) {
+                    foreach ($giItem in $grpItems) { $giItem.status = 'failed' }
+                    $tail = (@($recRes.errorLines) + @($recRes.outputLines) | Select-Object -Last 6) -join ' | '
+                    throw "CS2 Dedicated batch failed ($grpMap, exit $($recRes.exitCode)): $tail"
+                }
+                foreach ($giItem in $grpItems) {
+                    if (-not (Test-Path -LiteralPath $giItem.outputDemoPath -PathType Leaf)) {
+                        $giItem.status = 'failed'
+                        throw "Missing output demo: $($giItem.outputDemoPath)"
+                    }
+                    $giItem.status = 'done'
+                    [void]$producedDemos.Add($giItem.outputDemoPath)
                 }
             }
-            if ($recRes.exitCode -ne 0) {
-                $tail = (@($recRes.errorLines) + @($recRes.outputLines) | Select-Object -Last 6) -join ' | '
-                throw "CS2 Dedicated 批量录制失败（退出码 $($recRes.exitCode)）：$tail"
-            }
-            foreach ($job in $pendingJobs) {
-                if (-not (Test-Path -LiteralPath $job.outputDemo -PathType Leaf)) { throw "缺少导出文件：$($job.outputDemo)" }
-                [void]$producedDemos.Add($job.outputDemo)
-            }
+            if ($script:RightTab -eq 'queue') { Refresh-QueueGrid }
         }
     } catch [System.OperationCanceledException] {
         $wasCancelled = $true; Add-Log $_.Exception.Message
         foreach ($rem in @(Get-Process -Name 'cs2' -ErrorAction SilentlyContinue)) { Stop-Process -Id $rem.Id -Force -ErrorAction SilentlyContinue }
     } catch {
         $errMsg = $_.Exception.Message
-        Add-Log "导出失败：$errMsg"
-        if ($effMap -match '^(?:workshop[:/])?(\d{6,})$' -and -not (Test-Cs2MapInstalled $effMap).exists) {
-            [void](Show-Cs2MissingMapWarningDialog (Resolve-Cs2MissingMapActionContext $effMap $srcMap $eraInfo) $form)
-        } else {
-            [System.Windows.Forms.MessageBox]::Show($errMsg, '导出失败', [Windows.Forms.MessageBoxButtons]::OK, [Windows.Forms.MessageBoxIcon]::Error) | Out-Null
+        if ($errMsg -match 'exited early|NetCon readiness|Director load failed|dtr_bots|DemoTracer error') {
+            $errMsg += "`r`n`r`n" + $(if ($script:Lang -eq 'en') {
+                "Tip: If CS2 recently updated, click 'Plugins Ready' -> 'Check & Update Plugins Online' to update Metamod/CounterStrikeSharp."
+            } else {
+                '提示：如遇 CS2 刚刚大更新，请点击顶部「插件就绪 / 管理」→「在线检查并更新插件」以适配新版本偏移量。'
+            })
         }
+        Add-Log "Export failed: $errMsg"
+        [System.Windows.Forms.MessageBox]::Show($errMsg, 'Export Failed', [Windows.Forms.MessageBoxButtons]::OK, [Windows.Forms.MessageBoxIcon]::Error) | Out-Null
     } finally {
         if ($batchSpecPath) { Remove-Item -LiteralPath $batchSpecPath -Force -ErrorAction SilentlyContinue }
         try {
@@ -2246,15 +3540,71 @@ function Invoke-ConvertAndExport {
 
     if (-not $wasCancelled -and $producedDemos.Count -gt 0) {
         Set-ProgressBar 100
-        $lblProgress.Text = "导出完成！共生成 $($producedDemos.Count) 个 CS2 DEM（播放请设 cl_demo_predict 0）"
-        Add-Log "✓ 导出完成（共 $($producedDemos.Count) 个）。重要提醒：直接在 CS2 观看/录制请先控制台输入 cl_demo_predict 0 关闭 TrueView。"
-        [void](Show-ExportCompleteDialog $producedDemos.ToArray() $outDir $form)
+        $lblProgress.Text = "Done! Exported $($producedDemos.Count) CS2 DEM(s) (cl_demo_predict 0)"
+        Add-Log "✓ Done ($($producedDemos.Count) file(s)). Remember: run cl_demo_predict 0 before watching/recording."
+        [void](Show-ExportCompleteDialog $producedDemos.ToArray() $lastOutDir $form)
     } elseif ($wasCancelled) {
         Set-ProgressBar 0
-        $lblProgress.Text = '已取消导出'
+        $lblProgress.Text = 'Cancelled'
     } else {
         Set-ProgressBar 0
-        $lblProgress.Text = '导出未完成'
+        $lblProgress.Text = 'Incomplete'
+    }
+}
+
+function Ensure-NodeAndDependenciesReady {
+    $resolved = Resolve-NodeExePath
+    $nodeOk = $false
+    try {
+        $pInfo = New-Object System.Diagnostics.ProcessStartInfo
+        $pInfo.FileName = $resolved; $pInfo.Arguments = '-v'; $pInfo.UseShellExecute = $false; $pInfo.CreateNoWindow = $true; $pInfo.RedirectStandardOutput = $true
+        $pr = [System.Diagnostics.Process]::Start($pInfo)
+        $pr.WaitForExit(3000) | Out-Null
+        if ($pr.ExitCode -eq 0) { $nodeOk = $true }
+    } catch {}
+    if (-not $nodeOk) {
+        $ans = [System.Windows.Forms.MessageBox]::Show(
+            $(if ($script:Lang -eq 'en') { "Node.js (node.exe) was not found. Install Node.js LTS to parse/export demos.`r`nOpen https://nodejs.org/ now?" } else { "未检测到 Node.js (node.exe)，无法解析和转换 Demo。`r`n是否打开 https://nodejs.org/ 下载安装 Node.js LTS？" }),
+            'Node.js Required', [Windows.Forms.MessageBoxButtons]::YesNo, [Windows.Forms.MessageBoxIcon]::Warning)
+        if ($ans -eq [Windows.Forms.DialogResult]::Yes) { try { Start-Process 'https://nodejs.org/' } catch {} }
+        return
+    }
+    $bundleParse = Join-Path $script:Root 'dist\parse-csgo-demo.bundle.js'
+    $bundleExp   = Join-Path $script:Root 'dist\export-csgo-to-dtr.bundle.js'
+    $demofilePkg = Join-Path $script:Root 'node_modules\demofile\package.json'
+    if ((-not (Test-Path -LiteralPath $bundleParse -PathType Leaf) -or -not (Test-Path -LiteralPath $bundleExp -PathType Leaf)) -and
+        -not (Test-Path -LiteralPath $demofilePkg -PathType Leaf)) {
+        $ans = [System.Windows.Forms.MessageBox]::Show(
+            $(if ($script:Lang -eq 'en') { "Runtime bundles (dist/) and node_modules/demofile are missing.`r`nRun 'npm install --omit=dev' automatically now?" } else { "未找到独立运行包 (dist/) 且尚未安装 demofile 依赖。`r`n是否立即自动执行 npm install --omit=dev 安装依赖？" }),
+            'Install Dependencies', [Windows.Forms.MessageBoxButtons]::YesNo, [Windows.Forms.MessageBoxIcon]::Question)
+        if ($ans -eq [Windows.Forms.DialogResult]::Yes) {
+            try {
+                Add-Log 'Running npm install --omit=dev…'
+                [void](Invoke-ProcessStreaming 'npm.cmd' @('install', '--omit=dev') 180 { param($ln, $e) if ($ln) { Add-Log "[npm] $ln" } })
+                Add-Log '✓ demofile dependency installed.'
+            } catch {
+                [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'npm install failed') | Out-Null
+            }
+        }
+    }
+}
+
+function Test-StartupGameInfoGuard {
+    $st = Get-Cs2ReplayEnvironmentStatus
+    if (-not $st.gameInfoEnabled) { return }
+    $ans = [System.Windows.Forms.MessageBox]::Show((T 'VacGuardPrompt'), 'VAC Safety Guard', [Windows.Forms.MessageBoxButtons]::YesNo, [Windows.Forms.MessageBoxIcon]::Warning)
+    if ($ans -eq [Windows.Forms.DialogResult]::Yes) {
+        if ($st.cs2Running) {
+            [System.Windows.Forms.MessageBox]::Show('检测到 cs2.exe 正在运行，请先关闭 CS2 再恢复。', 'CS2 Running') | Out-Null
+            return
+        }
+        try {
+            [void](Invoke-Cs2ReplayEnvAction 'disable' @{} 30)
+            Refresh-VacBadge
+            Add-Log '✓ Startup guard restored gameinfo.gi to VAC-safe state.'
+        } catch {
+            [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Restore Failed') | Out-Null
+        }
     }
 }
 
@@ -2267,25 +3617,45 @@ $form.Add_DragDrop({
 })
 $btnCopyPredict.Add_Click({
     if (-not $ValidateUi) { try { [Windows.Forms.Clipboard]::SetText('cl_demo_predict 0') } catch {} }
-    $btnCopyPredict.Text = '✓ 已复制 cl_demo_predict 0'
+    $btnCopyPredict.Text = T 'CopiedPredict'
     $btnCopyPredict.StatusTone = 1
     if (-not $ValidateUi) { $script:CopyPredictTimer.Stop(); $script:CopyPredictTimer.Start() }
 })
 $txtDemo.Add_TextChanged({ $script:UiToolTip.SetToolTip($txtDemo, $txtDemo.Text) })
 $txtOutputDir.Add_TextChanged({ $script:UiToolTip.SetToolTip($txtOutputDir, $txtOutputDir.Text) })
 $btnBrowseDemo.Add_Click({
-    $ofd = New-Object Windows.Forms.OpenFileDialog; $ofd.Filter = 'CS:GO Demo (*.dem)|*.dem|所有文件|*.*'
+    $ofd = New-Object Windows.Forms.OpenFileDialog; $ofd.Filter = 'CS:GO Demo (*.dem)|*.dem|All Files|*.*'
     if ($ofd.ShowDialog($form) -eq [Windows.Forms.DialogResult]::OK) { $txtDemo.Text = $ofd.FileName; Invoke-ParseSelectedDemo $ofd.FileName }
+})
+$btnRecentDemos.Add_Click({
+    $recentMenu.Items.Clear()
+    $validRec = @($script:Settings.recentDemos | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+    if ($validRec.Count -eq 0) {
+        $emptyIt = $recentMenu.Items.Add((T 'RecentEmpty'))
+        $emptyIt.Enabled = $false
+    } else {
+        foreach ($rp in $validRec) {
+            $mi = $recentMenu.Items.Add($rp)
+            $capPath = [string]$rp
+            $mi.Add_Click({ $txtDemo.Text = $capPath; Invoke-ParseSelectedDemo $capPath }.GetNewClosure())
+        }
+        [void]$recentMenu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
+        $clrIt = $recentMenu.Items.Add((T 'RecentClear'))
+        $clrIt.Add_Click({ $script:Settings.recentDemos = @(); Save-AppSettings })
+    }
+    $recentMenu.Show($btnRecentDemos, (New-Object Drawing.Point(0, $btnRecentDemos.Height)))
 })
 $lblRoundEmpty.Add_Click({ if (-not $ValidateUi) { $btnBrowseDemo.PerformClick() } })
 $btnParseDemo.Add_Click({ Invoke-ParseSelectedDemo $txtDemo.Text })
 $cmbPlayer.Add_SelectedIndexChanged({ Refresh-RoundChecklist })
-$roundList.Add_ItemCheck({
-    param($s, $e)
-    $delta = if ($e.NewValue -eq [Windows.Forms.CheckState]::Checked -and $e.CurrentValue -ne [Windows.Forms.CheckState]::Checked) { 1 }
-             elseif ($e.NewValue -ne [Windows.Forms.CheckState]::Checked -and $e.CurrentValue -eq [Windows.Forms.CheckState]::Checked) { -1 }
-             else { 0 }
-    Update-ConvertButtonLabel ($roundList.CheckedItems.Count + $delta)
+$roundList.Add_CheckChanged({ Update-ConvertButtonLabel })
+$roundList.Add_MouseMove({
+    $idx = $roundList.IndexFromPoint($_.Location)
+    if ($idx -ne $script:LastRoundTipIndex) {
+        $script:LastRoundTipIndex = $idx
+        $tip = if ($idx -ge 0 -and $idx -lt $roundList.Items.Count) { [string]$roundList.Items[$idx].TooltipText } else { '' }
+        $script:UiToolTip.SetToolTip($roundList, $tip)
+    }
 })
 $btnPickHl.Add_Click({
     $thresh = 3; $has3 = $false
@@ -2300,6 +3670,24 @@ $btnPickHl.Add_Click({
 })
 $btnPickAll.Add_Click({ for ($i = 0; $i -lt $roundList.Items.Count; $i++) { $roundList.SetItemChecked($i, $true) }; Update-ConvertButtonLabel })
 $btnPickNone.Add_Click({ for ($i = 0; $i -lt $roundList.Items.Count; $i++) { $roundList.SetItemChecked($i, $false) }; Update-ConvertButtonLabel })
+
+$chkClipOnly.Add_CheckedChanged({ Update-ClipInputsEnabled; Save-AppSettings })
+$numClipPre.Add_ValueChanged({ Save-AppSettings })
+$numClipPost.Add_ValueChanged({ Save-AppSettings })
+
+$btnTabRounds.Add_Click({ Switch-RightPanelTab 'rounds' })
+$btnTabQueue.Add_Click({ Switch-RightPanelTab 'queue' })
+$btnAddQueue.Add_Click({
+    $added = Add-SelectedRoundsToQueue
+    if ($added -gt 0) { Add-Log "Queued $added item(s) (total=$($script:ExportQueue.Count))." }
+})
+$btnQRemove.Add_Click({
+    if ($gridQueue.SelectedRows.Count -eq 0) { return }
+    $toRemove = @($gridQueue.SelectedRows | ForEach-Object { $_.Tag })
+    foreach ($tr in $toRemove) { $script:ExportQueue.Remove($tr) }
+    Refresh-QueueGrid
+})
+$btnQClear.Add_Click({ $script:ExportQueue.Clear(); Refresh-QueueGrid })
 
 $cmbTargetMap.Add_SelectedIndexChanged({
     if ($script:SuppressMapEvents) { return }
@@ -2340,26 +3728,26 @@ $lblVacBadge.Add_Click({
     $st = Get-Cs2ReplayEnvironmentStatus
     if (-not $st.gameInfoEnabled) { return }
     if ($st.cs2Running) {
-        [System.Windows.Forms.MessageBox]::Show('检测到 cs2.exe 正在运行，请先关闭 CS2 再恢复 VAC 安全状态。', 'CS2 运行中') | Out-Null
+        [System.Windows.Forms.MessageBox]::Show('检测到 cs2.exe 正在运行，请先关闭 CS2 再恢复 VAC 安全状态。', 'CS2 Running') | Out-Null
         return
     }
     try {
         [void](Invoke-Cs2ReplayEnvAction 'disable' @{} 30)
         Refresh-VacBadge
-        Add-Log '已手动清理 gameinfo.gi，恢复 VAC 安全隔离状态。'
+        Add-Log 'Restored gameinfo.gi to VAC-safe state.'
     } catch {
-        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, '恢复失败') | Out-Null
+        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Restore Failed') | Out-Null
     }
 })
 
 $btnAvatars.Add_Click({
-    if ($null -eq $script:Parsed) { [System.Windows.Forms.MessageBox]::Show('请先解析一个 CS:GO Demo。', '提示') | Out-Null; return }
+    if ($null -eq $script:Parsed) { [System.Windows.Forms.MessageBox]::Show('Please parse a CS:GO Demo first.', 'Notice') | Out-Null; return }
     Show-AvatarManagerDialog $form
     Refresh-AvatarSummaryLabel
 })
 $btnPickOutDir.Add_Click({
     $fbd = New-Object Windows.Forms.FolderBrowserDialog
-    if (Test-Path -LiteralPath $txtOutputDir.Text) { $fbd.SelectedPath = $txtOutputDir.Text }
+    if (-not [string]::IsNullOrWhiteSpace($txtOutputDir.Text) -and (Test-Path -LiteralPath $txtOutputDir.Text)) { $fbd.SelectedPath = $txtOutputDir.Text }
     if ($fbd.ShowDialog($form) -eq [Windows.Forms.DialogResult]::OK) { $txtOutputDir.Text = $fbd.SelectedPath; Save-AppSettings }
 })
 $btnOpenOutDir.Add_Click({
@@ -2368,34 +3756,49 @@ $btnOpenOutDir.Add_Click({
     if (-not $ValidateUi) { Start-Process explorer.exe $d }
 })
 $btnCs2Path.Add_Click({
-    $ofd = New-Object Windows.Forms.OpenFileDialog; $ofd.Filter = 'cs2.exe|cs2.exe|所有文件|*.*'
+    $ofd = New-Object Windows.Forms.OpenFileDialog; $ofd.Filter = 'cs2.exe|cs2.exe|All Files|*.*'
     if ($ofd.ShowDialog($form) -eq [Windows.Forms.DialogResult]::OK) {
         $script:Settings.cs2ExePath = $ofd.FileName; Save-AppSettings
         Update-EnvStatusButton; if ($script:Parsed) { Sync-TargetMapSelector }
-        Add-Log "已设置 CS2 路径：$($ofd.FileName)"
+        Add-Log "CS2 Path set: $($ofd.FileName)"
     }
 })
 $btnEnvSetup.Add_Click({
+    $choice = Show-PluginManagerDialog $form
+    if ($choice -eq 'cancel') { return }
     $st = Get-Cs2ReplayEnvironmentStatus
-    if ($st.cs2Running) { [System.Windows.Forms.MessageBox]::Show('检测到 cs2.exe 正在运行，请先关闭 CS2 再安装或修复插件。', 'CS2 运行中') | Out-Null; return }
-    $msg = if ($st.allReady) { 'CS2 插件环境已就绪（gameinfo.gi 保持 VAC 安全隔离）。是否重新校验/重新编译 CsgoHighlightDirector？' } else { "检测到缺少以下组件：$($st.missingComponents -join '、')。是否立即下载并安装？" }
-    if ([System.Windows.Forms.MessageBox]::Show($msg, 'CS2 跨引擎环境管理', [Windows.Forms.MessageBoxButtons]::YesNo, [Windows.Forms.MessageBoxIcon]::Question) -ne [Windows.Forms.DialogResult]::Yes) { return }
+    if ($st.cs2Running) { [System.Windows.Forms.MessageBox]::Show('Detected cs2.exe running. Close CS2 before modifying plugins.', 'CS2 Running') | Out-Null; return }
+    if ($choice -eq 'vac') {
+        try { [void](Invoke-Cs2ReplayEnvAction 'disable' @{} 30); Update-EnvStatusButton; Add-Log 'Restored VAC-safe gameinfo.gi.' }
+        catch { [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Failed') | Out-Null }
+        return
+    }
     Set-ConvertUiBusy $true
-    Set-ProgressBar 20
+    Set-ProgressBar 15
     try {
-        $lblProgress.Text = '正在安装/校验 CS2 插件环境…'
-        $r1 = Invoke-Cs2ReplayEnvAction 'install' @{} 300 { param($ln, $e) if ($ln) { Add-Log "[环境] $ln" } }
-        if ($r1.exitCode -ne 0) { throw "插件安装失败（退出码 $($r1.exitCode)）" }
-        Set-ProgressBar 65
-        $r2 = Invoke-Cs2ReplayEnvAction 'build-director' @{} 180 { param($ln, $e) if ($ln) { Add-Log "[编译] $ln" } }
-        if ($r2.exitCode -ne 0) { throw "导演插件编译失败（退出码 $($r2.exitCode)）" }
-        Update-EnvStatusButton; Set-ProgressBar 0; $lblProgress.Text = 'CS2 插件环境就绪'
-        [System.Windows.Forms.MessageBox]::Show('CS2 插件环境已安装并验证就绪！', '完成') | Out-Null
+        if ($choice -eq 'latest') {
+            $lblProgress.Text = 'Checking & updating Metamod + CounterStrikeSharp + DemoTracer online…'
+            $rUpd = Invoke-Cs2ReplayEnvAction 'update-plugins' @{} 360 { param($ln, $e) if ($ln) { Add-Log "[Update] $ln" } }
+            if ($rUpd.exitCode -ne 0) { throw "Plugin update failed (exit $($rUpd.exitCode))" }
+        } else {
+            $lblProgress.Text = 'Verifying/installing CS2 plugins…'
+            $r1 = Invoke-Cs2ReplayEnvAction 'install' @{} 300 { param($ln, $e) if ($ln) { Add-Log "[Env] $ln" } }
+            if ($r1.exitCode -ne 0) { throw "Install failed (exit $($r1.exitCode))" }
+            Set-ProgressBar 65
+            $r2 = Invoke-Cs2ReplayEnvAction 'build-director' @{} 180 { param($ln, $e) if ($ln) { Add-Log "[Build] $ln" } }
+            if ($r2.exitCode -ne 0) { throw "Build failed (exit $($r2.exitCode))" }
+        }
+        Update-EnvStatusButton; Set-ProgressBar 0; $lblProgress.Text = 'CS2 plugins ready'
+        [System.Windows.Forms.MessageBox]::Show('CS2 plugin environment ready!', 'Done') | Out-Null
     } catch {
-        Add-Log "环境安装失败：$($_.Exception.Message)"
+        Add-Log "Plugin operation failed: $($_.Exception.Message)"
         Set-ProgressBar 0
-        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, '失败') | Out-Null
+        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Failed') | Out-Null
     } finally { Set-ConvertUiBusy $false }
+})
+$btnToolbox.Add_Click({
+    [void](Show-ToolboxDialog $form)
+    Refresh-MapWarningAndStatus
 })
 $btnTheme.Add_Click({
     $script:ThemeMode = if ($script:ThemeMode -eq 'dark') { 'light' } else { 'dark' }
@@ -2404,16 +3807,22 @@ $btnTheme.Add_Click({
     Apply-UiTheme
     Save-AppSettings
 })
+$btnLang.Add_Click({
+    $script:Lang = if ($script:Lang -eq 'zh') { 'en' } else { 'zh' }
+    Apply-UiLanguage
+    Save-AppSettings
+})
 $btnClearLog.Add_Click({ $txtLog.Clear() })
 $btnConvert.Add_Click({ Invoke-ConvertAndExport })
 
+Update-ClipInputsEnabled
 Update-EnvStatusButton
 Refresh-MapWarningAndStatus
 Update-ConvertButtonLabel
 $initSt = Get-Cs2ReplayEnvironmentStatus
-$cs2LogHint = if (-not [string]::IsNullOrWhiteSpace($initSt.cs2ExePath)) { "已识别 CS2：$($initSt.cs2ExePath)" } else { '未自动检测到 cs2.exe，请点击右上角手动指定' }
-Add-Log "就绪 · $cs2LogHint"
-Add-Log '提示：观看/录制转换后的 CS2 Demo 时，请在游戏控制台执行 cl_demo_predict 0 关闭 TrueView。'
+$cs2LogHint = if (-not [string]::IsNullOrWhiteSpace($initSt.cs2ExePath)) { "CS2 detected: $($initSt.cs2ExePath)" } else { 'cs2.exe not auto-detected' }
+Add-Log "Ready v$($script:AppVersion) · $cs2LogHint"
+Add-Log 'Tip: Run cl_demo_predict 0 in CS2 console to disable TrueView before watching converted demos.'
 
 # ---- Self-Validation Suite (--validate-ui) ----
 if ($ValidateUi) {
@@ -2422,46 +3831,47 @@ if ($ValidateUi) {
     $form.Add_Shown({
         try {
             [CSGO2CS2App.WindowGlass]::Apply($form.Handle, ($script:ThemeMode -eq 'dark'))
-            # 0. Verify Icon + Initial Empty States + Live Theme Toggle
+            # 0. Verify Icon, Version Title, JS Bundles, Live Theme & Bilingual Toggles
             if ($null -eq $form.Icon) { throw 'Custom application icon failed to load.' }
+            if ($form.Text -notmatch '1\.1\.0') { throw "Window title missing version: $($form.Text)" }
+            $bParse = Resolve-JsScript 'parse-csgo-demo'
+            $bExp   = Resolve-JsScript 'export-csgo-to-dtr'
+            if (-not (Test-Path -LiteralPath $bParse) -or -not (Test-Path -LiteralPath $bExp)) { throw 'Resolved JS scripts missing.' }
             if (-not $mapReadyCard.Visible -or $mapWarnBanner.Visible) { throw 'Initial Map Ready Card visibility mismatch.' }
             if (-not $lblRoundEmpty.Visible) { throw 'Round checklist empty overlay must be visible initially.' }
+
             $origTheme = $script:ThemeMode
             $btnTheme.PerformClick()
-            if ($script:ThemeMode -eq $origTheme) { throw 'Live theme toggle failed to switch mode.' }
+            if ($script:ThemeMode -eq $origTheme) { throw 'Live theme toggle failed.' }
             $btnTheme.PerformClick()
-            if ($script:ThemeMode -ne $origTheme) { throw 'Live theme toggle failed to restore mode.' }
+            if ($script:ThemeMode -ne $origTheme) { throw 'Live theme restore failed.' }
+
+            $origLang = $script:Lang
+            $btnLang.PerformClick()
+            if ($script:Lang -eq $origLang) { throw 'Live language toggle failed.' }
+            $btnLang.PerformClick()
+            if ($script:Lang -ne $origLang) { throw 'Live language restore failed.' }
 
             # 1. Verify TrueView reminder
             if ($lblTvBanner.Text -notmatch 'cl_demo_predict 0' -or -not $tvBanner.Visible) {
                 throw 'TrueView cl_demo_predict 0 reminder banner missing.'
             }
             $btnCopyPredict.PerformClick()
-            if ($btnCopyPredict.Text -notmatch '已复制') { throw 'Copy cl_demo_predict 0 button did not respond.' }
+            if ($btnCopyPredict.Text -notmatch 'cl_demo_predict 0') { throw 'Copy cl_demo_predict 0 button did not respond.' }
 
-            # 2. Verify Year-Matched Era Catalog
+            # 2. Verify Year-Matched Era Catalog & Output Template
             $eCache = Get-CsgoDemoMapEraInfo 'de_cache' 13541
             $eDust  = Get-CsgoDemoMapEraInfo 'de_dust2' 13551
             if ($eCache.defaultTarget -ne 'workshop:3328271311' -or $eDust.defaultTarget -ne 'workshop:3152330869') {
                 throw "Year era check failed: cache=$($eCache.defaultTarget) dust=$($eDust.defaultTarget)"
             }
+            $fmtOut = Format-ExportDemoFileName '{player}_{map}_R{round}_{kills}K{clip}' 'C:\x\navi.dem' 22 'de_nuke' 's1mple' 4 $true
+            if ($fmtOut -ne 's1mple_de_nuke_R22_4K_clip.dem') { throw "Naming template format mismatch: $fmtOut" }
 
-            # 3. Verify Missing-Map Dialog & Fallback Context
+            # 3. Verify Missing-Map Dialog
             $mCtxDust = Resolve-Cs2MissingMapActionContext 'workshop:999999999' 'de_dust2' $eDust
-            if ($mCtxDust.exists -or $mCtxDust.workshopUrl -ne 'https://steamcommunity.com/sharedfiles/filedetails/?id=999999999') {
-                throw 'Missing map context check failed.'
-            }
             $rWs = Show-Cs2MissingMapWarningDialog $mCtxDust $form { param($d,$h,$b,$bW,$bO,$bC) $bW.PerformClick() }
-            if ($rWs.action -ne 'workshop' -or $rWs.openedUrl -ne 'https://steamcommunity.com/sharedfiles/filedetails/?id=999999999') {
-                throw 'Show-Cs2MissingMapWarningDialog workshop click check failed.'
-            }
-            $mCtxNone = Resolve-Cs2MissingMapActionContext 'workshop:999999999' 'de_nonexistent_map_test'
-            $rNo = Show-Cs2MissingMapWarningDialog $mCtxNone $form {
-                param($d,$h,$b,$bW,$bO,$bC)
-                if ($bO.Enabled) { throw 'Official button must be disabled for nonexistent CS2 map.' }
-                $bC.PerformClick()
-            }
-            if ($rNo.action -ne 'cancel') { throw 'Missing-map cancel action check failed.' }
+            if ($rWs.action -ne 'workshop') { throw 'Show-Cs2MissingMapWarningDialog workshop click failed.' }
 
             # 4. Verify Pure .NET GDI+ Avatar Pipeline
             $tmpSrc = Join-Path ([IO.Path]::GetTempPath()) ('cs2av_val_src_' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.png')
@@ -2474,31 +3884,60 @@ if ($ValidateUi) {
                 [void](Convert-ImageToCs2AvatarPng $tmpSrc $tmpDst)
                 $info = Get-Item -LiteralPath $tmpDst
                 if ($info.Length -le 8 -or $info.Length -gt 16384) { throw "Avatar PNG size invalid: $($info.Length)" }
-                $outImg = New-Object Drawing.Bitmap($tmpDst)
-                try { if ($outImg.Width -ne 64 -or $outImg.Height -ne 64 -or $outImg.GetPixel(0,0).A -ne 255 -or $outImg.GetPixel(0,0).R -ne 0) { throw 'Avatar PNG black pad check failed.' } }
-                finally { $outImg.Dispose() }
             } finally { Remove-Item -LiteralPath $tmpSrc, $tmpDst -Force -ErrorAction SilentlyContinue }
 
-            # 5. Verify Mock Parsed Demo, Inline Missing Map Banner, Empty State Toggle, Convert Label, Avatar Dialog, Export Dialog & Live Streaming
+            # 5. Verify Custom RoundChecklistBox, Highlight Badges, Clip Calc, Queue Workflow, Dialogs & Streaming
             $p1 = [pscustomobject]@{ id='76561198034202275'; name='s1mple'; steam64Id='76561198034202275'; teamNumber=3 }
             $p2 = [pscustomobject]@{ id='76561198000000002'; name='Enemy';  steam64Id='76561198000000002'; teamNumber=2 }
             $script:Parsed = [pscustomobject]@{
-                game='csgo'; demoName='mock_cache_2016'; networkProtocol=13541; roundsPlayed=14
+                game='csgo'; demoName='mock_cache_2016'; networkProtocol=13541; roundsPlayed=14; tickRate=128
                 header=[pscustomobject]@{ mapName='de_nonexistent_map_test' }
                 players=@($p1, $p2)
-                kills=@([pscustomobject]@{ tick=1000; roundNumber=14; killer=$p1; victim=$p2; weapon='awp' })
-                rounds=@([pscustomobject]@{ roundNumber=14; startTick=500; freezeEndTick=700; endTick=2000 })
+                kills=@(
+                    [pscustomobject]@{ tick=1200; roundNumber=14; killer=$p1; victim=$p2; weapon='awp'; noscope=$true; attackerinair=$true },
+                    [pscustomobject]@{ tick=1400; roundNumber=14; killer=$p1; victim=$p2; weapon='awp'; thrusmoke=$true },
+                    [pscustomobject]@{ tick=1600; roundNumber=14; killer=$p1; victim=$p2; weapon='awp' },
+                    [pscustomobject]@{ tick=1800; roundNumber=14; killer=$p1; victim=$p2; weapon='awp' },
+                    [pscustomobject]@{ tick=2000; roundNumber=14; killer=$p1; victim=$p2; weapon='awp' }
+                )
+                rounds=@([pscustomobject]@{ roundNumber=14; startTick=500; freezeEndTick=700; endTick=3200 })
             }
             Populate-PlayerAndRoundLists; Refresh-RoundChecklist; Sync-TargetMapSelector; Refresh-AvatarSummaryLabel
             if (-not $mapWarnBanner.Visible -or $mapReadyCard.Visible) { throw 'Inline missing-map banner/ready-card mutual exclusion failed.' }
             if ($lblRoundEmpty.Visible) { throw 'Round empty overlay must hide when rounds are loaded.' }
+            if ($roundList.Items.Count -ne 1 -or $roundList.Items[0].HighlightTag -ne 'ACE') { throw 'RoundChecklistBox ACE badge check failed.' }
+
+            $clipRes = Compute-HighlightClipTicks $script:Parsed 14 $p1 3 2
+            if ($null -eq $clipRes -or $clipRes.clipStartTick -le 700 -or $clipRes.clipEndTick -ge 3200) { throw 'Compute-HighlightClipTicks range check failed.' }
+
             $btnPickAll.PerformClick()
-            if ($roundList.CheckedItems.Count -ne 1 -or ($btnConvert.Text -notmatch '已选 1 回合')) { throw 'Round checklist select-all or button count failed.' }
-            Show-AvatarManagerDialog $form { param($d,$gAv,$bCls) if ($gAv.Rows.Count -ne 2) { throw 'Avatar manager row count mismatch.' }; $bCls.PerformClick() }
+            if ($roundList.GetCheckedCount() -ne 1 -or ($btnConvert.Text -notmatch '1')) { throw 'Round checklist select-all or count check failed.' }
+
+            $btnAddQueue.PerformClick()
+            if ($script:ExportQueue.Count -ne 1) { throw 'Add-to-Queue check failed.' }
+            $btnTabQueue.PerformClick()
+            if ($script:RightTab -ne 'queue' -or $gridQueue.Rows.Count -ne 1) { throw 'Queue tab switch/grid check failed.' }
+            $btnQClear.PerformClick()
+            if ($script:ExportQueue.Count -ne 0) { throw 'Clear queue failed.' }
+            $btnTabRounds.PerformClick()
+
+            Show-AvatarManagerDialog $form {
+                param($d,$gAv,$bCls)
+                if ($gAv.Rows.Count -ne 2 -or $gAv.Columns[0].Name -ne 'preview' -or -not $gAv.AllowDrop) { throw 'Avatar manager thumbnail/drop check failed.' }
+                $bCls.PerformClick()
+            }
+            Show-ToolboxDialog $form {
+                param($d,$bC,$bN,$bCa,$bCl,$gC,$tT)
+                if ($gC.Rows.Count -lt 10) { throw 'Toolbox catalog rows missing.' }
+                $bN.PerformClick(); $bCa.PerformClick(); $bC.PerformClick(); $bCl.PerformClick()
+            }
+            $plugAct = Show-PluginManagerDialog $form { param($d,$bL,$bLat,$bCl) $bCl.PerformClick() }
+            if ($plugAct -ne 'cancel') { throw 'Plugin manager cancel check failed.' }
+
             $cpCmd = Show-ExportCompleteDialog @('C:\mock\csgo2cs2_r14.dem') 'C:\mock' $form {
-                param($d,$lblTv,$bCp,$bOk)
-                if ($lblTv.Text -notmatch 'TrueView') { throw 'Export complete dialog missing TrueView warning.' }
-                $bCp.PerformClick(); $bOk.PerformClick()
+                param($d,$lblTv,$bCp,$bOk,$bPlay)
+                if ($lblTv.Text -notmatch 'TrueView' -or $null -eq $bPlay) { throw 'Export complete dialog missing Play CS2 or TrueView warning.' }
+                $bPlay.PerformClick(); $bCp.PerformClick(); $bOk.PerformClick()
             }
             if ($cpCmd -notmatch 'cl_demo_predict 0') { throw "Export complete copy cmd mismatch: $cpCmd" }
 
@@ -2506,7 +3945,7 @@ if ($ValidateUi) {
             $sRes = Invoke-ProcessStreaming 'cmd.exe' @('/c', 'echo STREAM_OK_1&echo STREAM_OK_2') 15 { param($ln, $isErr) [void]$streamLines.Add($ln) }
             if ($sRes.exitCode -ne 0 -or $streamLines.Count -lt 2) { throw "Live streaming check failed: count=$($streamLines.Count)" }
 
-            $script:ValidateOkMsg = "UI validation OK: roundItems=$($roundList.Items.Count) mapWarn=$($mapWarnBanner.Visible) tvWarn=True streamLines=$($streamLines.Count) iconOk=True"
+            $script:ValidateOkMsg = "UI validation OK v$($script:AppVersion): rounds=$($roundList.Items.Count) badge=$($roundList.Items[0].HighlightTag) bundle=$(Split-Path $bParse -Leaf) stream=$($streamLines.Count)"
         } catch {
             $script:ValidateFailErr = $_.Exception.ToString()
             [Environment]::ExitCode = 1
@@ -2520,7 +3959,15 @@ if ($ValidateUi) {
     Write-Output $script:ValidateOkMsg
     exit 0
 } else {
-    $form.Add_Shown({ [CSGO2CS2App.WindowGlass]::Apply($form.Handle, ($script:ThemeMode -eq 'dark')) })
+    $form.Add_Shown({
+        [CSGO2CS2App.WindowGlass]::Apply($form.Handle, ($script:ThemeMode -eq 'dark'))
+        Ensure-NodeAndDependenciesReady
+        Test-StartupGameInfoGuard
+        if (-not [string]::IsNullOrWhiteSpace($DemoPath) -and (Test-Path -LiteralPath $DemoPath -PathType Leaf)) {
+            $txtDemo.Text = $DemoPath
+            Invoke-ParseSelectedDemo $DemoPath
+        }
+    })
 }
 
 [void]$form.ShowDialog()

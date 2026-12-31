@@ -1742,6 +1742,8 @@ function parseCliArgs(argv) {
     smokeModeExplicit: false,
     matchCsgoSmokeDuration: true,
     tailSeconds: 2.0,
+    clipStartTick: 0,
+    clipEndTick: 0,
     verify: false,
     verifyOnly: ""
   };
@@ -1787,6 +1789,8 @@ function parseCliArgs(argv) {
       if (!args.smokeModeExplicit) args.smokeMode = "cs2native";
     }
     else if (k === "--tail-seconds") args.tailSeconds = clampFinite(Number(argv[++i]), 2.0);
+    else if (k === "--clip-start-tick") args.clipStartTick = Math.max(0, parseInt(argv[++i], 10) || 0);
+    else if (k === "--clip-end-tick") args.clipEndTick = Math.max(0, parseInt(argv[++i], 10) || 0);
     else throw new Error(`Unknown argument: ${k}`);
   }
   args.matchCsgoSmokeDuration = args.smokeMode !== "cs2native";
@@ -1933,7 +1937,8 @@ function locateRoundWindow(roundsData, targetRound) {
   };
 }
 
-async function parseDemoPass(demoBytes, filterFn) {
+async function parseDemoPass(demoBytes, filterFn, utilityFilterFn = null) {
+  const uFilter = utilityFilterFn || filterFn;
   const demo = new DemoFile();
   const matchAnnouncements = [];
   const roundStarts = [];
@@ -2178,7 +2183,8 @@ async function parseDemoPass(demoBytes, filterFn) {
       "bomb_exploded", "bomb_dropped", "bomb_pickup"
     ]) {
       demo.gameEvents.on(bombEvName, e => {
-        if (!filterFn(demo.currentTick)) return;
+        const allow = bombEvName === "bomb_planted" ? uFilter(demo.currentTick) : filterFn(demo.currentTick);
+        if (!allow) return;
         eventsByTick.bombs.push({
           kind: bombEvName,
           tick: demo.currentTick,
@@ -2190,7 +2196,7 @@ async function parseDemoPass(demoBytes, filterFn) {
       });
     }
     demo.gameEvents.on("smokegrenade_detonate", e => {
-      if (filterFn(demo.currentTick)) {
+      if (uFilter(demo.currentTick)) {
         eventsByTick.smokes.push({
           tick: demo.currentTick,
           entityId: Number(e.entityid || 0) || null,
@@ -2202,7 +2208,7 @@ async function parseDemoPass(demoBytes, filterFn) {
       }
     });
     demo.gameEvents.on("smokegrenade_expired", e => {
-      if (filterFn(demo.currentTick)) {
+      if (uFilter(demo.currentTick)) {
         eventsByTick.smokeExpiries.push({
           tick: demo.currentTick,
           entityId: Number(e.entityid || 0) || null,
@@ -4254,14 +4260,61 @@ async function main() {
   const win = locateRoundWindow(boundaryInfo, args.round);
   const step = Math.max(1, Math.round(srcTickRate / 64));
   const tailTicks = Math.max(step, Math.round(args.tailSeconds * srcTickRate));
-  let windowStart = win.freezeEndTick;
-  const windowEnd = win.endTick + tailTicks;
+  const roundLiveStart = win.freezeEndTick;
+  const fullRoundEnd = win.endTick + tailTicks;
+  let windowStart = roundLiveStart;
+  let windowEnd = fullRoundEnd;
+  if (args.clipStartTick > 0) {
+    windowStart = Math.max(roundLiveStart, Math.min(win.endTick - step * 32, args.clipStartTick));
+  }
+  if (args.clipEndTick > 0) {
+    windowEnd = Math.max(windowStart + step * 32, Math.min(fullRoundEnd, args.clipEndTick));
+  }
+  const isClipped = windowStart > roundLiveStart || windowEnd < win.endTick;
   const rawMapName = boundaryInfo.header.mapName || "de_dust2";
   const mapName = args.targetMap || rawMapName;
 
   // Pass 2: collect dense per-tick state & events inside [windowStart, windowEnd]
   const econIndex = loadEconIndex(args.econIndex, args.cs2Root);
-  const pass2 = await parseDemoPass(demoBytes, t => t >= windowStart && t <= windowEnd);
+  const pass2 = await parseDemoPass(
+    demoBytes,
+    t => t >= windowStart && t <= windowEnd,
+    isClipped ? (t => t >= roundLiveStart && t <= windowEnd) : null
+  );
+  const preBombPlanted = isClipped
+    ? (pass2.eventsByTick.bombs || []).some(b => b.kind === "bomb_planted" && b.tick < windowStart)
+    : false;
+  if (isClipped) {
+    pass2.eventsByTick.bombs = (pass2.eventsByTick.bombs || []).filter(b => b.tick >= windowStart && b.tick <= windowEnd);
+    const expiries = pass2.eventsByTick.smokeExpiries || [];
+    const keptSmokes = [];
+    for (const s of (pass2.eventsByTick.smokes || [])) {
+      if (s.tick >= windowStart && s.tick <= windowEnd) {
+        keptSmokes.push(s);
+        continue;
+      }
+      if (s.tick >= roundLiveStart && s.tick < windowStart) {
+        let expEv = null;
+        if (s.entityId) {
+          expEv = expiries.find(ex => ex.entityId === s.entityId && ex.tick > s.tick);
+        }
+        if (!expEv) {
+          expEv = expiries.find(ex => ex.tick > s.tick && Math.hypot(ex.x - s.x, ex.y - s.y, ex.z - s.z) <= 96);
+        }
+        const expTick = expEv ? expEv.tick : (s.tick + Math.round(18.5 * srcTickRate));
+        if (expTick > windowStart + srcTickRate) {
+          keptSmokes.push({
+            ...s,
+            origDetTick: s.tick,
+            expTick,
+            tick: windowStart,
+            preElapsedSec: Number(((windowStart - s.tick) / srcTickRate).toFixed(2))
+          });
+        }
+      }
+    }
+    pass2.eventsByTick.smokes = keptSmokes;
+  }
   let playersAtStart = pass2.tickSamples.get(windowStart);
   if (!playersAtStart || playersAtStart.size === 0 || ![...playersAtStart.values()].some(p => p && p.isAlive)) {
     const sortedTicks = [...pass2.tickSamples.keys()].filter(t => t >= windowStart && t <= windowEnd).sort((a, b) => a - b);
@@ -4471,7 +4524,7 @@ async function main() {
         recording_start_tick: resampledStart,
         start_tick: resampledStart,
         end_tick: resampledEnd,
-        original_end_tick: Math.floor((win.endTick - windowStart) / step),
+        original_end_tick: Math.floor((Math.min(win.endTick, windowEnd) - windowStart) / step),
         bomb_planted_tick: bombPlantedTickIdx,
         freeze_preroll_ticks: 0,
         bomb_planted_seconds_after_live: bombPlantedSeconds,
@@ -4816,6 +4869,16 @@ async function main() {
         center: [p.detonatePos[0], p.detonatePos[1], p.detonatePos[2] + 52]
       };
     });
+  for (const s of (pass2.eventsByTick.smokes || [])) {
+    if (s.preElapsedSec > 0) {
+      const expTick = Number.isFinite(s.expTick) ? s.expTick : (s.origDetTick + Math.round(18.0 * srcTickRate));
+      activeSmokes.push({
+        startTick: windowStart,
+        endTick: expTick - Math.round(0.75 * srcTickRate),
+        center: [s.x + args.offsetX, s.y + args.offsetY, s.z + args.offsetZ + 52]
+      });
+    }
+  }
   const getDamageDealtBefore = (attSid, vicSid, killTick) => {
     if (!attSid || !vicSid) return 0;
     let total = 0;
@@ -4982,6 +5045,9 @@ async function main() {
     step,
     windowStartTick: windowStart,
     windowEndTick: windowEnd,
+    isClipped,
+    bombAlreadyPlanted: Boolean(preBombPlanted),
+    aliveAtStartNames: tracks.map(t => t.playerName),
     scoreCt: win.scoreCt,
     scoreT: win.scoreT,
     teamNameCt: pass2.teamNameCt || "",
@@ -5013,7 +5079,8 @@ async function main() {
       tickIndex: toTickIndex(s.tick),
       x: s.x + args.offsetX,
       y: s.y + args.offsetY,
-      z: s.z + args.offsetZ
+      z: s.z + args.offsetZ,
+      preElapsedSec: s.preElapsedSec || 0
     })),
     smokeConflicts,
     zoomChanges,
@@ -5051,6 +5118,7 @@ async function main() {
     sourceMap: rawMapName,
     map: mapName,
     round: args.round,
+    isClipped,
     srcTickRate,
     step,
     windowStart,

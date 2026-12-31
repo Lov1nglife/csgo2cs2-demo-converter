@@ -12,7 +12,12 @@ if errorlevel 1 (
     )
 )
 
-if not exist "%~dp0node_modules\demofile" (
+set "HAS_BUNDLE=0"
+if exist "%~dp0dist\parse-csgo-demo.bundle.js" if exist "%~dp0dist\export-csgo-to-dtr.bundle.js" (
+    set "HAS_BUNDLE=1"
+)
+
+if "%HAS_BUNDLE%"=="0" if not exist "%~dp0node_modules\demofile" (
     echo Installing Node.js dependency ^(demofile^)...
     call npm install --omit=dev
     if errorlevel 1 (
@@ -23,7 +28,7 @@ if not exist "%~dp0node_modules\demofile" (
 )
 
 if exist "%~dp0CSGO2CS2.exe" (
-    start "" "%~dp0CSGO2CS2.exe"
+    start "" "%~dp0CSGO2CS2.exe" %*
 ) else (
-    powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0CSGO2CS2.ps1"
+    powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0CSGO2CS2.ps1" %*
 )

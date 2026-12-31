@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet('status', 'install', 'enable', 'disable', 'launch', 'smoke-test', 'build-director', 'record-demo', 'record-batch')]
+    [ValidateSet('status', 'install', 'update-plugins', 'enable', 'disable', 'launch', 'smoke-test', 'build-director', 'record-demo', 'record-batch')]
     [string]$Action = 'status',
     [string]$Cs2Root = '',
     [string]$DtrPath = '',
@@ -8,7 +8,8 @@
     [string]$BatchSpecPath = '',
     [int]$Round = 21,
     [string]$Map = 'de_dust2',
-    [switch]$NoGroundProbe
+    [switch]$NoGroundProbe,
+    [switch]$UseLatest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -201,7 +202,57 @@ function Show-EnvStatus {
     } | Format-List
 }
 
-function Install-Cs2ReplayPlugins {
+function Resolve-LatestPluginPackages {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $hdr = @{ 'User-Agent' = 'csgo2cs2-demo-converter/1.1.0' }
+    $resolved = New-Object System.Collections.ArrayList
+
+    $mmPkg = @{ Name = $script:Packages[0].Name; File = $script:Packages[0].File; Url = $script:Packages[0].Url }
+    try {
+        $resp = Invoke-WebRequest -UseBasicParsing -Uri 'https://mms.alliedmods.net/mmsdrop/2.0/mmsource-latest-windows' -Headers $hdr -TimeoutSec 12
+        $fn = ([string]$resp.Content).Trim()
+        if ($fn -match '^mmsource-[a-zA-Z0-9._-]+-windows\.zip$') {
+            $mmPkg.File = $fn
+            $mmPkg.Url = "https://mms.alliedmods.net/mmsdrop/2.0/$fn"
+            Write-Output "[UPDATER] Metamod latest -> $fn"
+        }
+    } catch {
+        Write-Output "[UPDATER] Metamod lookup fallback to pinned ($($mmPkg.File)): $($_.Exception.Message)"
+    }
+    [void]$resolved.Add($mmPkg)
+
+    $cssPkg = @{ Name = $script:Packages[1].Name; File = $script:Packages[1].File; Url = $script:Packages[1].Url }
+    try {
+        $rel = Invoke-RestMethod -UseBasicParsing -Uri 'https://api.github.com/repos/roflmuffin/CounterStrikeSharp/releases/latest' -Headers $hdr -TimeoutSec 12
+        $asset = @($rel.assets | Where-Object { $_.name -match '^counterstrikesharp-with-runtime-windows-.*\.zip$' } | Select-Object -First 1)
+        if ($asset.Count -gt 0 -and $asset[0].browser_download_url) {
+            $cssPkg.File = [string]$asset[0].name
+            $cssPkg.Url = [string]$asset[0].browser_download_url
+            Write-Output "[UPDATER] CounterStrikeSharp latest -> $($cssPkg.File)"
+        }
+    } catch {
+        Write-Output "[UPDATER] CounterStrikeSharp lookup fallback to pinned ($($cssPkg.File)): $($_.Exception.Message)"
+    }
+    [void]$resolved.Add($cssPkg)
+
+    $dtrPkg = @{ Name = $script:Packages[2].Name; File = $script:Packages[2].File; Url = $script:Packages[2].Url }
+    try {
+        $rel = Invoke-RestMethod -UseBasicParsing -Uri 'https://api.github.com/repos/unicbm/demotracer/releases/latest' -Headers $hdr -TimeoutSec 12
+        $asset = @($rel.assets | Where-Object { $_.name -match '^demotracer-css-.*\.zip$' } | Select-Object -First 1)
+        if ($asset.Count -gt 0 -and $asset[0].browser_download_url) {
+            $dtrPkg.File = [string]$asset[0].name
+            $dtrPkg.Url = [string]$asset[0].browser_download_url
+            Write-Output "[UPDATER] DemoTracer latest -> $($dtrPkg.File)"
+        }
+    } catch {
+        Write-Output "[UPDATER] DemoTracer lookup fallback to pinned ($($dtrPkg.File)): $($_.Exception.Message)"
+    }
+    [void]$resolved.Add($dtrPkg)
+
+    return @($resolved.ToArray())
+}
+
+function Install-Cs2ReplayPlugins([switch]$Latest) {
     Assert-Cs2NotRunning
     if (-not (Test-Path -LiteralPath $script:Cs2ExePath -PathType Leaf)) {
         throw "cs2.exe not found at $($script:Cs2ExePath)"
@@ -211,7 +262,8 @@ function Install-Cs2ReplayPlugins {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-    foreach ($pkg in $script:Packages) {
+    $pkgList = if ($Latest -or $UseLatest) { Resolve-LatestPluginPackages } else { $script:Packages }
+    foreach ($pkg in $pkgList) {
         $zipPath = Join-Path $script:DownloadDir $pkg.File
         if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf) -or (Get-Item -LiteralPath $zipPath).Length -lt 1024) {
             Write-Output "Downloading $($pkg.Name)..."
@@ -303,9 +355,15 @@ function Ensure-WorkshopMapLoadedOnNetCon($Process, $Stream, [string]$MapSpec, [
     throw "Timed out waiting for CS2 Dedicated to mount/download workshop:${wsId}. Last output: $lastCsd $lastStatus"
 }
 
+function Resolve-ExporterScriptPath {
+    $bundle = Join-Path $script:RepoRoot 'dist\export-csgo-to-dtr.bundle.js'
+    if (Test-Path -LiteralPath $bundle -PathType Leaf) { return $bundle }
+    return (Join-Path $script:RepoRoot 'src\export-csgo-to-dtr.js')
+}
+
 function Sync-DtrMapNameToLiveServer([string]$DtrFilePath, [string]$LiveMapName) {
     if ([string]::IsNullOrWhiteSpace($DtrFilePath) -or [string]::IsNullOrWhiteSpace($LiveMapName)) { return }
-    $exporterPath = Join-Path $script:RepoRoot 'src\export-csgo-to-dtr.js'
+    $exporterPath = Resolve-ExporterScriptPath
     if (-not (Test-Path -LiteralPath $exporterPath -PathType Leaf)) { return }
     $nodeCmd = Get-Command 'node.exe' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
     if (-not $nodeCmd) { $nodeCmd = 'node' }
@@ -716,7 +774,7 @@ function Invoke-GroundProbeAndRebakeOnNetCon {
     $validJobs = @($Jobs | Where-Object { $_ -and -not [string]::IsNullOrWhiteSpace($_.queriesPath) -and (Test-Path -LiteralPath $_.queriesPath -PathType Leaf) })
     if ($validJobs.Count -eq 0) { return }
 
-    $exporterPath = Join-Path $script:RepoRoot 'src\export-csgo-to-dtr.js'
+    $exporterPath = Resolve-ExporterScriptPath
     if (-not (Test-Path -LiteralPath $exporterPath -PathType Leaf)) { return }
     $nodeCmd = Get-Command 'node.exe' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
     if (-not $nodeCmd) { $nodeCmd = 'node' }
@@ -1199,6 +1257,7 @@ function Invoke-RecordDemoBatch {
 switch ($Action) {
     'status'         { Show-EnvStatus }
     'install'        { Install-Cs2ReplayPlugins }
+    'update-plugins' { Install-Cs2ReplayPlugins -Latest; Build-HighlightDirector; Disable-MetamodGameInfo; Show-EnvStatus }
     'enable'         { Assert-Cs2NotRunning; Enable-MetamodGameInfo }
     'disable'        { Assert-Cs2NotRunning; Disable-MetamodGameInfo }
     'launch'         { Invoke-LaunchListenReplay }
