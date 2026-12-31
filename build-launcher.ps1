@@ -1,3 +1,7 @@
+param(
+    [string]$OutExe = ''
+)
+
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -10,20 +14,24 @@ if ([string]::IsNullOrWhiteSpace($smaDll) -or -not (Test-Path -LiteralPath $smaD
     throw 'Could not locate System.Management.Automation.dll'
 }
 $src = Join-Path $root 'Launcher.cs'
-$outExe = Join-Path $root 'CSGO2CS2.exe'
+$outExePath = if ([string]::IsNullOrWhiteSpace($OutExe)) { Join-Path $root 'CSGO2CS2.exe' } else { $OutExe }
+$iconPath = Join-Path $root 'assets\csgo2cs2.ico'
 $args = @(
     '/nologo',
     '/target:winexe',
     '/platform:x64',
     '/optimize+',
-    "/out:$outExe",
+    "/out:$outExePath",
     "/reference:$smaDll",
     '/reference:System.Windows.Forms.dll',
-    '/reference:System.Drawing.dll',
-    $src
+    '/reference:System.Drawing.dll'
 )
+if (Test-Path -LiteralPath $iconPath -PathType Leaf) {
+    $args += "/win32icon:$iconPath"
+}
+$args += $src
 & $csc @args
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $outExe -PathType Leaf)) {
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $outExePath -PathType Leaf)) {
     throw "csc.exe failed with exit code $LASTEXITCODE"
 }
-Write-Output "Built $outExe"
+Write-Output "Built $outExePath"

@@ -27,7 +27,7 @@
 ## 快速开始
 
 ### 方式一：直接下载 Release（推荐）
-1. 前往 [Releases](https://github.com/Lov1nglife/csgo2cs2-demo-converter/releases) 下载 `CSGO2CS2-Demo-Converter-v1.0.0-win64.zip` 并解压。
+1. 前往 [Releases](https://github.com/Lov1nglife/csgo2cs2-demo-converter/releases) 下载最新版 `CSGO2CS2-Demo-Converter-v1.0.1-win64.zip` 并解压。
 2. 确保本机已安装 [Node.js LTS](https://nodejs.org/) 与 **Counter-Strike 2**。
 3. 双击运行 **`Start.bat`**（首次运行会自动安装 `demofile` 依赖并启动 `CSGO2CS2.exe`）。
 
@@ -41,7 +41,7 @@ npm install
 ```
 
 ### 使用步骤
-1. 点击上方 **`✓ CS2 插件就绪 / 点击安装`** 自动部署 Metamod、CounterStrikeSharp、DemoTracer 并编译 `CsgoHighlightDirector`（若本机无 .NET 10 SDK 会自动下载便携版 SDK）。
+1. 工具会自动扫描注册表与 Steam 库目录识别 CS2；若顶部显示 **`✓ CS2 已识别`** 即可直接使用，仅当未识别或使用自定义目录时才需手动指定 `cs2.exe`。接着点击 **`✓ CS2 插件就绪 / 缺少环境 · 点击安装`** 自动部署 Metamod、CounterStrikeSharp、DemoTracer 并编译 `CsgoHighlightDirector`（支持实时日志与进度条显示）。
 2. 在 **01 载入与解析** 选择或拖入 `.dem`，点击 **「解析 DEM」**。
 3. 在 **02 老地图匹配与下载** 确认目标地图；如果显示红色缺图警告，点 **`前往下载创意工坊地图 ↗`** 订阅并等待 Steam 下载完成，或点击 **`改用 CS2 官方图`**。
 4. 如需还原历史队标或选手头像，点 **03 「历史头像管理…」** 导入（支持 PNG / JPG / BMP）。
