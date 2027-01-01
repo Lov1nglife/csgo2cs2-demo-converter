@@ -56,7 +56,7 @@ namespace CSGO2CS2App {
 $script:Root = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $script:SettingsPath = Join-Path $script:Root 'settings.json'
 $script:MapProfilesPath = Join-Path $script:Root 'tools\cs2-replay-cache\map-profiles.json'
-$script:AppVersion = '1.1.2'
+$script:AppVersion = '1.1.3'
 try {
     $pkgFile = Join-Path $script:Root 'package.json'
     if (Test-Path -LiteralPath $pkgFile -PathType Leaf) {
@@ -1233,7 +1233,8 @@ function Invoke-ProcessStreaming([string]$FilePath, [string[]]$ArgumentList, [in
 }
 
 function Invoke-Node([string[]]$NodeArgs, [int]$TimeoutSeconds = 240, [scriptblock]$OnLine = $null) {
-    $res = Invoke-ProcessStreaming (Resolve-NodeExePath) $NodeArgs $TimeoutSeconds $OnLine
+    $fullArgs = @('--no-deprecation') + @($NodeArgs)
+    $res = Invoke-ProcessStreaming (Resolve-NodeExePath) $fullArgs $TimeoutSeconds $OnLine
     if ($res.exitCode -ne 0) {
         $msg = (@($res.errorLines) + @($res.outputLines) | Select-Object -Last 6) -join "`r`n"
         if ([string]::IsNullOrWhiteSpace($msg)) { $msg = "Node 进程失败（退出码 $($res.exitCode)）" }
@@ -1244,7 +1245,9 @@ function Invoke-Node([string[]]$NodeArgs, [int]$TimeoutSeconds = 240, [scriptblo
 
 function Get-Cs2ReplayEnvironmentStatus([string]$Cs2ExePath = '') {
     $envScript = Join-Path $script:Root 'tools\cs2-replay-env.ps1'
-    $exporter = Join-Path $script:Root 'src\export-csgo-to-dtr.js'
+    $exporterBundle = Join-Path $script:Root 'dist\export-csgo-to-dtr.bundle.js'
+    $exporterSrc = Join-Path $script:Root 'src\export-csgo-to-dtr.js'
+    $exporter = if (Test-Path -LiteralPath $exporterBundle -PathType Leaf) { $exporterBundle } else { $exporterSrc }
     $missing = New-Object System.Collections.Generic.List[string]
     if (-not (Test-Path -LiteralPath $envScript -PathType Leaf)) { [void]$missing.Add('cs2-replay-env.ps1') }
     if (-not (Test-Path -LiteralPath $exporter -PathType Leaf)) { [void]$missing.Add('export-csgo-to-dtr.js') }
@@ -4049,7 +4052,7 @@ if ($ValidateUi) {
             [CSGO2CS2App.WindowGlass]::Apply($form.Handle, ($script:ThemeMode -eq 'dark'))
             # 0. Verify Icon, Version Title, JS Bundles, Live Theme & Bilingual Toggles
             if ($null -eq $form.Icon) { throw 'Custom application icon failed to load.' }
-            if ($form.Text -notmatch '1\.1\.2') { throw "Window title missing version: $($form.Text)" }
+            if ($form.Text -notmatch [regex]::Escape($script:AppVersion)) { throw "Window title missing version: $($form.Text)" }
             $bParse = Resolve-JsScript 'parse-csgo-demo'
             $bExp   = Resolve-JsScript 'export-csgo-to-dtr'
             if (-not (Test-Path -LiteralPath $bParse) -or -not (Test-Path -LiteralPath $bExp)) { throw 'Resolved JS scripts missing.' }

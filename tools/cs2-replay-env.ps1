@@ -361,15 +361,41 @@ function Resolve-ExporterScriptPath {
     return (Join-Path $script:RepoRoot 'src\export-csgo-to-dtr.js')
 }
 
+function Invoke-NodeCommandSafe {
+    param(
+        [string]$NodeExe,
+        [string[]]$Arguments
+    )
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $rawOut = & $NodeExe '--no-deprecation' @Arguments 2>&1
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    $lines = @($rawOut | ForEach-Object {
+        if ($_ -is [System.Management.Automation.ErrorRecord]) {
+            if ($_.Exception) { $_.Exception.Message } else { $_.ToString() }
+        } else {
+            [string]$_
+        }
+    })
+    return [pscustomobject]@{
+        exitCode = [int]$code
+        lines    = $lines
+    }
+}
+
 function Sync-DtrMapNameToLiveServer([string]$DtrFilePath, [string]$LiveMapName) {
     if ([string]::IsNullOrWhiteSpace($DtrFilePath) -or [string]::IsNullOrWhiteSpace($LiveMapName)) { return }
     $exporterPath = Resolve-ExporterScriptPath
     if (-not (Test-Path -LiteralPath $exporterPath -PathType Leaf)) { return }
     $nodeCmd = Get-Command 'node.exe' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
     if (-not $nodeCmd) { $nodeCmd = 'node' }
-    $patchOut = & $nodeCmd $exporterPath '--patch-dtr-map' $DtrFilePath '--dtr-map' $LiveMapName '--verify' 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to patch DTR map name to '${LiveMapName}': $($patchOut -join ' | ')"
+    $patchRes = Invoke-NodeCommandSafe $nodeCmd @($exporterPath, '--patch-dtr-map', $DtrFilePath, '--dtr-map', $LiveMapName, '--verify')
+    if ($patchRes.exitCode -ne 0) {
+        throw "Failed to patch DTR map name to '${LiveMapName}': $($patchRes.lines -join ' | ')"
     }
 }
 
@@ -925,8 +951,8 @@ function Invoke-GroundProbeAndRebakeOnNetCon {
             if ($usedProbe -and $probeOk -and -not $mergedOnce) {
                 $rbArgs += @('--merge-probe-results', $probeResPath)
             }
-            $rbOut = & $nodeCmd @rbArgs 2>&1
-            if ($LASTEXITCODE -eq 0) {
+            $rbRes = Invoke-NodeCommandSafe $nodeCmd $rbArgs
+            if ($rbRes.exitCode -eq 0) {
                 $mergedOnce = $true
                 if ($job.origDtr -and -not ([string]$job.origDtr).Equals([string]$job.stagedDtr, [StringComparison]::OrdinalIgnoreCase)) {
                     Copy-Item -LiteralPath $job.stagedDtr -Destination $job.origDtr -Force
@@ -936,14 +962,14 @@ function Invoke-GroundProbeAndRebakeOnNetCon {
                         Copy-Item -LiteralPath $stagedKt -Destination $origKt -Force
                     }
                 }
-                $jsonLine = @($rbOut | Where-Object { $_ -match '^\{.*"rebaked"\s*:\s*true' } | Select-Object -Last 1)
+                $jsonLine = @($rbRes.lines | Where-Object { $_ -match '^\{.*"rebaked"\s*:\s*true' } | Select-Object -Last 1)
                 if ($jsonLine.Count -gt 0) {
                     $rb = $jsonLine[0] | ConvertFrom-Json
                     $tag = if ($usedProbe) { 'GROUND_BAKE' } else { 'GROUND_BAKE_CACHE_HIT' }
                     Write-Output "$tag round=$($job.round) bakedPct=$($rb.bakedGroundedPct) meanAbsDelta=$($rb.meanAbsDelta) maxAbsDelta=$($rb.maxAbsDelta)"
                 }
             } else {
-                Write-Output ("[CSD PROBE WARN] --rebake-dtr failed for round $($job.round): " + ($rbOut -join ' | '))
+                Write-Output ("[CSD PROBE WARN] --rebake-dtr failed for round $($job.round): " + ($rbRes.lines -join ' | '))
             }
         }
     } finally {

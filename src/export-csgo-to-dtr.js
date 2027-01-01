@@ -11,7 +11,6 @@ const http = require("http");
 const https = require("https");
 const tls = require("tls");
 const { execFileSync } = require("child_process");
-const { DemoFile } = require("demofile");
 
 const PAK_MAGIC = Buffer.from("CSDTRPAK", "ascii");
 const REC_MAGIC = Buffer.from("CSDTRREC", "ascii");
@@ -1977,6 +1976,7 @@ function locateRoundWindow(roundsData, targetRound) {
 }
 
 async function parseDemoPass(demoBytes, filterFn, utilityFilterFn = null) {
+  const { DemoFile } = require("demofile");
   const uFilter = utilityFilterFn || filterFn;
   const demo = new DemoFile();
   const matchAnnouncements = [];

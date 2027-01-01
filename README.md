@@ -11,7 +11,9 @@
 
 ---
 
-## 核心功能（v1.1.2）
+## 核心功能（v1.1.3）
+
+- **Phase 2 `NativeCommandError` 热修复（`v1.1.3`）**：修复独立打包版在 Phase 2 重烘焙/图名回写时因 `dist\export-csgo-to-dtr.bundle.js` 输出 Node.js `[DEP0005] DeprecationWarning` 到 `stderr`、在 Windows PowerShell 5.1 `$ErrorActionPreference = 'Stop'` 下误触发 `NativeCommandError` 导致退出码 `1` 失败的问题；同时在 `--rebake-dtr` / `--patch-dtr-map` 子命令下改为按需懒加载 `demofile`。
 
 - **开箱即用独立包（免 `npm install`）**：Release 已通过 `esbuild` 将解析与导出脚本预打包至 `dist/*.bundle.js`，内置多分辨率图标，解压后双击 `CSGO2CS2.exe` 或 `Start.bat` 即可启动（本地只需 Node.js 与 CS2）；支持直接把 `.dem` 拖到 `CSGO2CS2.exe` / `Start.bat` 上自动载入。
 - **载入与解析 CS:GO Demo**：支持拖拽 `.dem` 与**最近载入历史记录下拉**，自动识别地图、推定年份（`networkProtocol`）、回合时间轴、选手与击杀明细（含盲狙 / 空中 / 穿烟 / 全白 / 闪光助攻）。
@@ -32,7 +34,7 @@
 ## 快速开始
 
 ### 方式一：直接下载 Release（推荐，免 `npm install`）
-1. 前往 [Releases](https://github.com/Lov1nglife/csgo2cs2-demo-converter/releases) 下载最新版 `CSGO2CS2-Demo-Converter-v1.1.2-win64.zip` 并解压。
+1. 前往 [Releases](https://github.com/Lov1nglife/csgo2cs2-demo-converter/releases) 下载最新版 `CSGO2CS2-Demo-Converter-v1.1.3-win64.zip` 并解压。
 2. 确保本机已安装 [Node.js LTS](https://nodejs.org/) 与 **Counter-Strike 2**。
 3. 双击运行 **`CSGO2CS2.exe`** 或 **`Start.bat`**（也可以直接把 `.dem` 文件拖到 `CSGO2CS2.exe` / `Start.bat` 图标上快速载入）。
 
@@ -72,10 +74,11 @@ npm run build:js       # 生成 dist/*.bundle.js
 
 ## English Summary
 
-**CS:GO → CS2 Demo Converter (v1.1.2)** is a standalone Windows GUI + CLI pipeline to convert **CS:GO (Source 1)** demo rounds and highlight clips into playable **CS2 (Source 2)** `.dem` files.
+**CS:GO → CS2 Demo Converter (v1.1.3)** is a standalone Windows GUI + CLI pipeline to convert **CS:GO (Source 1)** demo rounds and highlight clips into playable **CS2 (Source 2)** `.dem` files.
 
 - **Important when watching converted demos in CS2**: Always run **`cl_demo_predict 0`** in the CS2 console before `playdemo` to disable client-side TrueView prediction (converted CSTV bot-replay demos do not carry client `UserCmd` streams; leaving `cl_demo_predict 1` enabled causes flickering and broken first-person view/animations). Or simply click **"Play in CS2 Now"** after export.
-- **What's New in v1.1.2 / v1.1.1**:
+- **What's New in v1.1.3 / v1.1.2 / v1.1.1**:
+  - **Phase 2 `NativeCommandError` Hotfix (`v1.1.3`)**: Wraps external Node invocations with `--no-deprecation` + temporary `Continue` error action preference in `cs2-replay-env.ps1` (checking `$LASTEXITCODE` explicitly so harmless Node `stderr` warnings never trigger PowerShell 5.1 `NativeCommandError`), and lazy-loads `demofile` only during `.dem` parsing passes so `--rebake-dtr` and `--patch-dtr-map` never trigger `bytebuffer` `[DEP0005]`.
   - **Short-Demo & Highlight Clip `userinfo` Keyframe Fix (`v1.1.2`)**: Sets `demo_writefullupdate_rate 5` during CSTV recording so short rounds (< 60s) and clipped highlights always embed full player `user_id` tables for external CS2 demo parsers (`demoparser2`, HLAE, Demo Recorder).
   - **Adaptive Team Logo Avatars**: Auto-trims transparent borders and chooses background contrast automatically (dark/black logos -> soft white `#F4F6F9`, light/vibrant logos -> black `#000000`, split black+white logos -> gray `#6E7480`, plus optional dark-style inversion and manual color selector).
   - **Universal Wall-Adjacent Ground Probe Fix**: Reorders CS2 ground probe passes to try XY wall-nudges before vertical drops and filters endpoint outliers in `computeBakedZAndVz` (fixes ledge/sill snagging such as Mirage Sniper's Nest window).
