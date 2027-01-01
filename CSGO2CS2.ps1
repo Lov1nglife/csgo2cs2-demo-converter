@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$ValidateUi,
     [string]$NodePath = '',
     [string]$DemoPath = '',
