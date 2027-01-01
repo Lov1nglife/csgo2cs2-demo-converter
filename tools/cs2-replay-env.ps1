@@ -654,7 +654,7 @@ function Invoke-RecordRoundOnNetCon {
     $rawRecordedDem = Join-Path $script:Cs2GameDir ($demoBaseName + '.dem')
     [void]$TempDemoFiles.Add($rawRecordedDem)
 
-    $tvOut = Send-NetConCommand $Stream "tv_record_immediate 1; tv_record `"$demoBaseName`"" 400
+    $tvOut = Send-NetConCommand $Stream "demo_writefullupdate_rate 5; tv_record_immediate 1; tv_record `"$demoBaseName`"" 400
     Write-Output $tvOut.Trim()
 
     $goOut = Send-NetConCommand $Stream "dtr_handoff off; dtr_preset 0x0F; dtr_go round `"$dtrFwd`" $RoundNum" 2000
@@ -723,7 +723,7 @@ function Invoke-RecordRoundOnNetCon {
             $rawRecordedDem = Join-Path $script:Cs2GameDir ($demoBaseName + '.dem')
             [void]$TempDemoFiles.Add($rawRecordedDem)
 
-            $tvRetryOut = Send-NetConCommand $Stream "tv_record_immediate 1; tv_record `"$demoBaseName`"" 400
+            $tvRetryOut = Send-NetConCommand $Stream "demo_writefullupdate_rate 5; tv_record_immediate 1; tv_record `"$demoBaseName`"" 400
             if ($tvRetryOut) { Write-Output $tvRetryOut.Trim() }
             $rstOut = Send-NetConCommand $Stream 'mp_restartgame 1' 1500
             & $inspectNetCon $rstOut $st
@@ -988,7 +988,7 @@ function Invoke-RecordDemo {
     try {
         $bootMap = if ($dirMeta.PSObject.Properties['sourceMap'] -and ([string]$dirMeta.sourceMap -eq 'de_anubis')) { 'de_ancient' } else { 'de_anubis' }
         $mapArg = Get-Cs2MapLaunchArg $Map $bootMap
-        $args = "-dedicated -insecure -console -netconport $port +game_type 0 +game_mode 1 +mp_autokick 0 +sv_reliableavatardata 1 +tv_enable 1 +tv_snapshotrate 64 +tv_delay 0 +tv_record_immediate 1 +sv_lan 1 +sv_hibernate_when_empty 0 +bot_join_after_player 0 +bot_quota_mode normal +bot_quota 10 +mp_autoteambalance 0 +mp_limitteams 0 +mp_warmuptime 0 +mp_warmuptime_all_players_connected 0 +mp_round_restart_delay 4 +mp_maxrounds 99 +mp_halftime 0 $mapArg"
+        $args = "-dedicated -insecure -console -netconport $port +game_type 0 +game_mode 1 +mp_autokick 0 +sv_reliableavatardata 1 +tv_enable 1 +tv_snapshotrate 64 +tv_delay 0 +tv_record_immediate 1 +demo_writefullupdate_rate 5 +sv_lan 1 +sv_hibernate_when_empty 0 +bot_join_after_player 0 +bot_quota_mode normal +bot_quota 10 +mp_autoteambalance 0 +mp_limitteams 0 +mp_warmuptime 0 +mp_warmuptime_all_players_connected 0 +mp_round_restart_delay 4 +mp_maxrounds 99 +mp_halftime 0 $mapArg"
         Write-Output "Starting CS2 dedicated CSTV recorder (map=$Map round=$Round est=${durationSec}s port=$port)..."
         $proc = Start-Process -FilePath $script:Cs2ExePath -ArgumentList $args -PassThru -WindowStyle Hidden
 
@@ -1149,7 +1149,7 @@ function Invoke-RecordDemoBatch {
         $batchSrcMap = if ($jobs.Count -gt 0 -and $jobs[0].dirMeta.PSObject.Properties['sourceMap']) { [string]$jobs[0].dirMeta.sourceMap } else { '' }
         $bootMap = if ($batchSrcMap -eq 'de_anubis') { 'de_ancient' } else { 'de_anubis' }
         $mapArg = Get-Cs2MapLaunchArg $sharedMap $bootMap
-        $args = "-dedicated -insecure -console -netconport $port +game_type 0 +game_mode 1 +mp_autokick 0 +sv_reliableavatardata 1 +tv_enable 1 +tv_snapshotrate 64 +tv_delay 0 +tv_record_immediate 1 +sv_lan 1 +sv_hibernate_when_empty 0 +bot_join_after_player 0 +bot_quota_mode normal +bot_quota 10 +mp_autoteambalance 0 +mp_limitteams 0 +mp_warmuptime 0 +mp_warmuptime_all_players_connected 0 +mp_round_restart_delay 4 +mp_maxrounds 99 +mp_halftime 0 $mapArg"
+        $args = "-dedicated -insecure -console -netconport $port +game_type 0 +game_mode 1 +mp_autokick 0 +sv_reliableavatardata 1 +tv_enable 1 +tv_snapshotrate 64 +tv_delay 0 +tv_record_immediate 1 +demo_writefullupdate_rate 5 +sv_lan 1 +sv_hibernate_when_empty 0 +bot_join_after_player 0 +bot_quota_mode normal +bot_quota 10 +mp_autoteambalance 0 +mp_limitteams 0 +mp_warmuptime 0 +mp_warmuptime_all_players_connected 0 +mp_round_restart_delay 4 +mp_maxrounds 99 +mp_halftime 0 $mapArg"
         Write-Output "Starting CS2 dedicated CSTV batch recorder (map=$sharedMap rounds=$($jobs.Count) port=$port)..."
         $proc = Start-Process -FilePath $script:Cs2ExePath -ArgumentList $args -PassThru -WindowStyle Hidden
 

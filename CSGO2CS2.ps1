@@ -56,7 +56,7 @@ namespace CSGO2CS2App {
 $script:Root = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $script:SettingsPath = Join-Path $script:Root 'settings.json'
 $script:MapProfilesPath = Join-Path $script:Root 'tools\cs2-replay-cache\map-profiles.json'
-$script:AppVersion = '1.1.1'
+$script:AppVersion = '1.1.2'
 try {
     $pkgFile = Join-Path $script:Root 'package.json'
     if (Test-Path -LiteralPath $pkgFile -PathType Leaf) {
@@ -4049,7 +4049,7 @@ if ($ValidateUi) {
             [CSGO2CS2App.WindowGlass]::Apply($form.Handle, ($script:ThemeMode -eq 'dark'))
             # 0. Verify Icon, Version Title, JS Bundles, Live Theme & Bilingual Toggles
             if ($null -eq $form.Icon) { throw 'Custom application icon failed to load.' }
-            if ($form.Text -notmatch '1\.1\.1') { throw "Window title missing version: $($form.Text)" }
+            if ($form.Text -notmatch '1\.1\.2') { throw "Window title missing version: $($form.Text)" }
             $bParse = Resolve-JsScript 'parse-csgo-demo'
             $bExp   = Resolve-JsScript 'export-csgo-to-dtr'
             if (-not (Test-Path -LiteralPath $bParse) -or -not (Test-Path -LiteralPath $bExp)) { throw 'Resolved JS scripts missing.' }
