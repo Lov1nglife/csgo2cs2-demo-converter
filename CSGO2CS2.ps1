@@ -1,7 +1,11 @@
 ﻿param(
     [switch]$ValidateUi,
     [string]$NodePath = '',
-    [string]$DemoPath = ''
+    [string]$DemoPath = '',
+    [string]$UiSnapshotPath = '',
+    [string]$SnapshotDemoPath = '',
+    [string]$SnapshotPlayer = '',
+    [string]$SnapshotTheme = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,6 +42,14 @@ namespace CSGO2CS2App {
     public static class WindowGlass {
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+        [DllImport("user32.dll")]
+        private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, int nFlags);
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+        private static extern int SetWindowTheme(IntPtr hWnd, string pszSubAppName, string pszSubIdList);
+        [DllImport("uxtheme.dll", EntryPoint = "#133")]
+        private static extern bool AllowDarkModeForWindow(IntPtr hWnd, bool allow);
+        [DllImport("uxtheme.dll", EntryPoint = "#135")]
+        private static extern int SetPreferredAppMode(int appMode);
         public static void Apply(IntPtr hwnd, bool dark) {
             if (hwnd == IntPtr.Zero) return;
             try {
@@ -47,16 +59,30 @@ namespace CSGO2CS2App {
                 DwmSetWindowAttribute(hwnd, 33, ref corner, 4);
             } catch {}
         }
+        public static void ApplyScrollTheme(IntPtr hwnd, bool dark) {
+            if (hwnd == IntPtr.Zero) return;
+            try { SetPreferredAppMode(dark ? 1 : 3); } catch {}
+            try { AllowDarkModeForWindow(hwnd, dark); } catch {}
+            try { SetWindowTheme(hwnd, dark ? "DarkMode_Explorer" : "Explorer", null); } catch {}
+        }
+        public static void CaptureWindow(IntPtr hwnd, System.Drawing.Bitmap target) {
+            if (hwnd == IntPtr.Zero || target == null) return;
+            using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(target)) {
+                IntPtr hdc = g.GetHdc();
+                try { PrintWindow(hwnd, hdc, 2); }
+                finally { g.ReleaseHdc(hdc); }
+            }
+        }
     }
 }
-'@ -ReferencedAssemblies System.Windows.Forms
+'@ -ReferencedAssemblies System.Windows.Forms, System.Drawing
 
 [CSGO2CS2App.DpiHelper]::Enable()
 
 $script:Root = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $script:SettingsPath = Join-Path $script:Root 'settings.json'
 $script:MapProfilesPath = Join-Path $script:Root 'tools\cs2-replay-cache\map-profiles.json'
-$script:AppVersion = '1.1.3'
+$script:AppVersion = '1.1.4'
 try {
     $pkgFile = Join-Path $script:Root 'package.json'
     if (Test-Path -LiteralPath $pkgFile -PathType Leaf) {
@@ -65,10 +91,25 @@ try {
     }
 } catch {}
 $script:AppIcon = $null
+$script:AppLogoImage = $null
 try {
     $icoCandidate = Join-Path $script:Root 'assets\csgo2cs2.ico'
     if (Test-Path -LiteralPath $icoCandidate -PathType Leaf) {
-        $script:AppIcon = New-Object System.Drawing.Icon($icoCandidate)
+        $icoBytes = [IO.File]::ReadAllBytes($icoCandidate)
+        $icoMs = New-Object IO.MemoryStream(, $icoBytes)
+        $script:AppIcon = New-Object System.Drawing.Icon($icoMs)
+    }
+} catch {}
+try {
+    $pngCandidate = Join-Path $script:Root 'assets\csgo2cs2-icon.png'
+    if (Test-Path -LiteralPath $pngCandidate -PathType Leaf) {
+        $pngBytes = [IO.File]::ReadAllBytes($pngCandidate)
+        $pngMs = New-Object IO.MemoryStream(, $pngBytes)
+        try {
+            $tmpImg = [Drawing.Image]::FromStream($pngMs)
+            $script:AppLogoImage = New-Object Drawing.Bitmap($tmpImg)
+            $tmpImg.Dispose()
+        } finally { $pngMs.Dispose() }
     }
 } catch {}
 $script:UiScale = [Math]::Max(1.0, ([System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero).DpiX / 96.0))
@@ -85,6 +126,7 @@ $script:CurrentEraKey = ''
 $script:CurrentEraInfo = $null
 $script:ProgressPercent = 0
 $script:RightTab = 'rounds'
+$script:LogDrawerOpen = $false
 $script:ExportQueue = New-Object System.Collections.ArrayList
 $script:LastRoundTipIndex = -1
 $script:PrimaryTextLabels = New-Object System.Collections.ArrayList
@@ -102,75 +144,72 @@ $script:UiToolTip.ShowAlways = $true
 
 $script:I18n = @{
     zh = @{
-        AppSub           = '源时代老图自动匹配 · 历史头像 · 高光裁剪 · 批量队列 · 纯净导出 CS2 .dem'
-        Cs2Ready         = '✓ CS2 已识别'
-        Cs2Missing       = '⚠ CS2 路径…'
+        AppSub           = 'CS:GO 经典回合重构 · 源时代老图 · CS2 原生 Demo 导出'
+        Cs2Ready         = 'CS2 已就绪'
+        Cs2Missing       = '指定 CS2 路径…'
         Cs2TipReady      = "已自动识别 CS2 主程序：`r`n{0}`r`n点击可手动更改路径"
         Cs2TipMissing    = '未自动找到 cs2.exe，请点击手动选择 Steam 下的 game\bin\win64\cs2.exe'
-        EnvReady         = '✓ 插件就绪'
-        EnvMissing       = '⚠ 缺 {0} 项·安装'
+        EnvReady         = '插件已就绪'
+        EnvMissing       = '缺 {0} 项·安装'
         EnvTipReady      = 'Metamod + CounterStrikeSharp + DemoTracer + CsgoHighlightDirector 已就绪（按需挂载、VAC 安全隔离，点击可检查或在线更新插件）'
         EnvTipMissing    = '缺少组件：{0}。点击安装或在线更新。'
         Toolbox          = '工具箱'
-        ThemeLight       = '☀ 浅色'
+        ThemeLight       = '◐ 浅色'
         ThemeDark        = '☾ 深色'
         LangSwitch       = 'EN'
-        TvBanner         = '⚠ 观看 / 录制导出的 CS2 Demo 请关闭 TrueView：控制台输入 cl_demo_predict 0（否则画面会闪屏且人物视角/动作错乱）'
-        CopyPredict      = '复制 cl_demo_predict 0'
-        CopiedPredict    = '✓ 已复制 cl_demo_predict 0'
-        Sec01            = '载入与解析 CS:GO DEMO'
+        TvBanner         = '观看或录制导出的 CS2 Demo 请关闭 TrueView：控制台输入 cl_demo_predict 0（防止画面闪屏与视角错乱）'
+        CopyPredict      = '复制指令'
+        CopiedPredict    = '✓ 已复制'
+        Sec01            = '载入与解析 CS:GO Demo'
         BrowseDem        = '选择 DEM…'
         Recent           = '最近 ▾'
         ParseDem         = '解析 DEM'
         DropHint         = '支持拖入 .dem'
         MetaEmpty        = '请选择或拖入一个 CS:GO (Source 1) .dem 文件'
-        MetaParsed       = '地图：{0}{1} | 回合：{2} | 选手：{3} | 击杀：{4}'
-        Sec02            = '老地图匹配与创意工坊下载'
-        TargetMapLbl     = '目标 CS2 地图：'
-        CustomMapLbl     = '自定义图名/ID：'
-        SmokeModeLbl     = '烟雾时长策略：'
+        MetaParsed       = '{0}{1} · {2} 回合 · {3} 选手 · {4} 击杀'
+        Sec02            = '地图匹配与烟雾校准'
+        TargetMapLbl     = '目标地图'
+        CustomMapLbl     = '自定义图名'
+        SmokeModeLbl     = '烟雾策略'
         SmokeOpt0        = '智能按需校准（推荐：仅缩短挡视线烟雾）'
         SmokeOpt1        = '全局对齐 CS:GO 18s（所有烟雾按原节奏）'
         SmokeOpt2        = '保持 CS2 原生 22s'
-        MapEmptyStatus   = '解析 DEM 后将自动匹配对应年份地图'
-        MapReadyStatus   = '✓ CS2 目标地图就绪：{0}'
-        MapMissStatus    = '⚠ 本地缺少目标地图：{0}'
-        ReadyIdleTitle   = '自动匹配 2013–2023 CS:GO 历史地图版本'
-        ReadyIdleDesc    = '解析 Demo 后将按协议年份匹配对应老图（如老 Dust2 / Cache / 古堡 / Inferno 等）；若本地缺图，可一键跳转创意工坊订阅或改用官方图。'
+        ReadyIdleTitle   = '自动匹配 2013–2023 CS:GO 历史地图'
+        ReadyIdleDesc    = '解析后按协议年份自动匹配老图版本（Dust2 / Cache / Inferno 等），缺图可一键订阅或改用官方图。'
         ReadyOkTitle     = '✓ 目标地图已就绪：{0}'
-        ReadyOkDesc      = "年代识别：{0}`r`n本地 VPK：{1}"
-        OpenWs           = '打开创意工坊页 ↗'
-        RefreshMaps      = '刷新本地地图'
+        ReadyOkDesc      = '{0} · {1}'
+        OpenWs           = '创意工坊 ↗'
+        RefreshMaps      = '刷新地图'
         WarnTitle        = '⚠ 本地未安装目标地图：{0}'
-        WarnDescOff      = '请点击下方直接前往 Steam 创意工坊订阅下载，或一键改用 CS2 官方图直接导出。'
-        WarnDescNeedWs   = 'CS2 本地暂无 {0} 官方图，请点击下方前往 Steam 创意工坊下载并点「刷新」。'
-        WarnDescNeed     = '请点击下方前往 Steam 创意工坊下载该地图并点「刷新」。'
-        GoWs             = '前往下载创意工坊地图 ↗'
-        GoWsSearch       = '去创意工坊搜索地图 ↗'
-        UseOfficial      = '改用 CS2 官方图 ({0})'
-        NoOfficial       = 'CS2 无官方 {0}'
+        WarnDescOff      = '请前往 Steam 创意工坊下载，或一键改用 CS2 官方图直接导出。'
+        WarnDescNeedWs   = '本地暂无 CS2 官方 {0}，请前往 Steam 创意工坊下载并点「刷新」。'
+        WarnDescNeed     = '请前往 Steam 创意工坊下载该地图并点「刷新」。'
+        GoWs             = '下载创意工坊地图 ↗'
+        GoWsSearch       = '搜索创意工坊地图 ↗'
+        UseOfficial      = '改用官方图 ({0})'
+        NoOfficial       = '无官方 {0}'
         NoOfficialAny    = '无可用官方图'
         RefreshShort     = '刷新'
-        Sec03            = '头像管理与导出设置'
+        Sec03            = '头像与导出设置'
         VacClean         = '● VAC 安全'
         VacDirty         = '● 点击恢复 VAC 安全'
         VacCleanTip      = 'gameinfo.gi 未挂载任何第三方插件，处于 VAC 安全纯净状态（仅转换录制期间临时挂载并自动清理）。'
         VacDirtyTip      = '当前 gameinfo.gi 挂载了转换插件。请勿直接进入 VAC 服务器；点击立即清理并恢复 VAC 安全状态。'
         AvatarsBtn       = '历史头像管理…'
-        AvatarEmpty      = '头像：解析 DEM 后可按本场选手配置'
-        AvatarMatched    = '已配置本地头像：{0} / {1} 人'
-        AvatarNone       = '未替换本地头像（{0} 名选手使用默认）'
-        OutDirLbl        = '导出目录：'
+        AvatarEmpty      = '解析 Demo 后可按选手自定义头像'
+        AvatarMatched    = '已配置 {0} / {1} 名选手头像'
+        AvatarNone       = '当前 {0} 名选手使用默认头像'
+        OutDirLbl        = '导出目录'
         ChangeBtn        = '更改…'
         OpenBtn          = '打开'
         ChkOverwrite     = '覆盖同名 CS2 .dem（取消则复用已导出缓存）'
         ChkFetchAvatars  = '转换时在线拉取 Steam 当前头像（默认关闭，优先本地头像）'
-        Sec04            = '选择回合与导出 CS2 DEMO'
+        Sec04            = '选择回合与导出'
         TabRounds        = '当前回合'
         TabQueue         = '导出队列 ({0})'
-        FilterPlayer     = '筛选选手：'
+        FilterPlayer     = '筛选选手'
         AllPlayers       = '全部选手（显示所有击杀摘要）'
-        PickHl           = '高光回合'
+        PickHl           = '高光'
         PickAll          = '全选'
         PickNone         = '清空'
         RoundEmpty       = "请先在左侧载入并解析 CS:GO .dem`r`n`r`n点击此处选择文件，或直接将 .dem 文件拖入窗口"
@@ -179,6 +218,7 @@ $script:I18n = @{
         ClipPost         = '后'
         ClipTip          = '按本回合选中选手的首杀前/末杀后自动裁剪，大幅缩短 CS2 录制时间与 .dem 体积'
         AddQueue         = '+ 加入队列'
+        QueueTip         = '相同目标地图的队列任务将自动复用同一个 CS2 实例连续录制'
         QRemove          = '移除选中'
         QClear           = '清空队列'
         QColDemo         = '源 Demo'
@@ -194,14 +234,24 @@ $script:I18n = @{
         QStatFailed      = '✗ 失败'
         BtnConvertIdle   = '开始转换并导出 CS2 DEM  →'
         BtnConvertNeed   = '请先勾选要导出的回合'
-        BtnConvertCount  = '开始转换并导出 CS2 DEM (已选 {0} 回合)  →'
-        BtnConvertQueue  = '开始执行导出队列 (共 {0} 项)  →'
+        BtnConvertCount  = '开始转换并导出 CS2 DEM（已选 {0} 回合）  →'
+        BtnConvertQueue  = '开始执行导出队列（共 {0} 项）  →'
         BtnConvertQEmpty = '导出队列为空（请先在回合页加入队列）'
         BtnConvertStop   = '停止转换'
         BtnConvertStopping = '正在停止…'
         ProgReady        = '准备就绪'
+        ProgCancelled    = '已取消导出'
+        ProgIncomplete   = '导出未完成'
+        ProgDone         = '已导出 {0} 个 CS2 DEM（观影需关闭 TrueView: cl_demo_predict 0）'
+        Phase1Prog       = '第 1/2 阶段：导出 {0} R{1} ({2}/{3}){4}…'
+        Phase2Prog       = '第 2/2 阶段：CS2 录制 {0} R{1} ({2})…'
+        Phase2Batch      = '第 2/2 阶段：批量录制 {0} 项 ({1})…'
+        ToggleLogShow    = '运行日志 ▾'
+        ToggleLogHide    = '收起日志 ▴'
+        CopyLog          = '复制日志'
+        CopiedLog        = '✓ 已复制'
         LogTitle         = '运行日志'
-        ClearLog         = '清空日志'
+        ClearLog         = '清空'
         TagNoScope       = '盲狙'
         TagAir           = '空中'
         TagSmoke         = '穿烟'
@@ -227,48 +277,45 @@ $script:I18n = @{
         RecentClear      = '清除历史记录'
     }
     en = @{
-        AppSub           = 'Era-Matched Legacy Maps · Avatars · Clip Slicing · Batch Queue · Clean CS2 .dem'
-        Cs2Ready         = '✓ CS2 Found'
-        Cs2Missing       = '⚠ CS2 Path…'
+        AppSub           = 'Era-Matched Legacy Maps · Highlight Slicing · Native CS2 .dem Export'
+        Cs2Ready         = 'CS2 Ready'
+        Cs2Missing       = 'Set CS2 Path…'
         Cs2TipReady      = "Auto-detected CS2 executable:`r`n{0}`r`nClick to change path"
         Cs2TipMissing    = 'cs2.exe not found automatically. Click to locate game\bin\win64\cs2.exe'
-        EnvReady         = '✓ Plugins Ready'
-        EnvMissing       = '⚠ {0} Missing'
+        EnvReady         = 'Plugins Ready'
+        EnvMissing       = '{0} Missing'
         EnvTipReady      = 'Metamod + CounterStrikeSharp + DemoTracer + CsgoHighlightDirector ready (VAC-safe isolation). Click to manage or update.'
         EnvTipMissing    = 'Missing: {0}. Click to install or update online.'
         Toolbox          = 'Toolbox'
-        ThemeLight       = '☀ Light'
+        ThemeLight       = '◐ Light'
         ThemeDark        = '☾ Dark'
         LangSwitch       = '中'
-        TvBanner         = '⚠ Disable TrueView when watching/recording exported CS2 demos: cl_demo_predict 0 (prevents view/model glitching)'
-        CopyPredict      = 'Copy cl_demo_predict 0'
-        CopiedPredict    = '✓ Copied cl_demo_predict 0'
+        TvBanner         = 'Disable TrueView when watching exported CS2 demos: cl_demo_predict 0 (prevents view/model glitching)'
+        CopyPredict      = 'Copy Cmd'
+        CopiedPredict    = '✓ Copied'
         Sec01            = 'LOAD & PARSE CS:GO DEMO'
         BrowseDem        = 'Browse DEM…'
         Recent           = 'Recent ▾'
         ParseDem         = 'Parse DEM'
         DropHint         = 'Drag & drop .dem'
         MetaEmpty        = 'Select or drop a CS:GO (Source 1) .dem file'
-        MetaParsed       = 'Map: {0}{1} | Rounds: {2} | Players: {3} | Kills: {4}'
-        Sec02            = 'LEGACY MAP MATCHING & WORKSHOP'
-        TargetMapLbl     = 'Target CS2 Map:'
-        CustomMapLbl     = 'Custom Map / ID:'
-        SmokeModeLbl     = 'Smoke Duration:'
+        MetaParsed       = '{0}{1} · {2} rounds · {3} players · {4} kills'
+        Sec02            = 'MAP MATCHING & SMOKE TIMING'
+        TargetMapLbl     = 'Target Map'
+        CustomMapLbl     = 'Custom / ID'
+        SmokeModeLbl     = 'Smoke Mode'
         SmokeOpt0        = 'Smart Trim (Recommended: trim sight-blocking smokes)'
         SmokeOpt1        = 'Align All to CS:GO 18s (Match original timing)'
         SmokeOpt2        = 'Keep CS2 Native 22s'
-        MapEmptyStatus   = 'Era-matched CS2 map will be selected after parsing'
-        MapReadyStatus   = '✓ Target map ready: {0}'
-        MapMissStatus    = '⚠ Target map missing locally: {0}'
         ReadyIdleTitle   = 'Auto-Match 2013–2023 CS:GO Historical Maps'
-        ReadyIdleDesc    = 'Automatically selects the matching CS2 Workshop port by demo protocol year (Dust2 / Cache / Cobble / Inferno, etc.), with one-click Workshop download or official fallback.'
+        ReadyIdleDesc    = 'Selects the matching CS2 Workshop port by demo protocol year, with one-click Workshop download or official fallback.'
         ReadyOkTitle     = '✓ Target Map Ready: {0}'
-        ReadyOkDesc      = "Era: {0}`r`nLocal VPK: {1}"
-        OpenWs           = 'Workshop Page ↗'
-        RefreshMaps      = 'Refresh Maps'
+        ReadyOkDesc      = '{0} · {1}'
+        OpenWs           = 'Workshop ↗'
+        RefreshMaps      = 'Refresh'
         WarnTitle        = '⚠ Missing Local Map: {0}'
-        WarnDescOff      = 'Download from Steam Workshop below, or switch to the local CS2 official map immediately.'
-        WarnDescNeedWs   = 'No official CS2 {0} locally. Subscribe via Steam Workshop below, then click Refresh.'
+        WarnDescOff      = 'Download from Steam Workshop below, or switch to the local CS2 official map.'
+        WarnDescNeedWs   = 'No official CS2 {0} locally. Subscribe via Workshop below, then click Refresh.'
         WarnDescNeed     = 'Subscribe via Steam Workshop below, then click Refresh.'
         GoWs             = 'Download Workshop Map ↗'
         GoWsSearch       = 'Search Workshop ↗'
@@ -282,18 +329,18 @@ $script:I18n = @{
         VacCleanTip      = 'gameinfo.gi has no active Metamod hook (VAC-safe clean state; mounted only during offline recording).'
         VacDirtyTip      = 'Metamod hook is active in gameinfo.gi. Click to restore VAC-safe state before online matchmaking.'
         AvatarsBtn       = 'Avatar Manager…'
-        AvatarEmpty      = 'Avatars: Parse a demo first to configure players'
-        AvatarMatched    = 'Custom avatars: {0} / {1} players'
+        AvatarEmpty      = 'Parse a demo to configure avatars'
+        AvatarMatched    = '{0} / {1} custom avatars configured'
         AvatarNone       = 'Using default avatars ({0} players)'
-        OutDirLbl        = 'Output Dir:'
+        OutDirLbl        = 'Output Dir'
         ChangeBtn        = 'Browse…'
         OpenBtn          = 'Open'
         ChkOverwrite     = 'Overwrite existing CS2 .dem (uncheck to reuse cache)'
         ChkFetchAvatars  = 'Fetch current Steam avatars online (default off, local first)'
-        Sec04            = 'SELECT ROUNDS & EXPORT CS2 DEMO'
+        Sec04            = 'SELECT ROUNDS & EXPORT'
         TabRounds        = 'Rounds'
         TabQueue         = 'Queue ({0})'
-        FilterPlayer     = 'Player Filter:'
+        FilterPlayer     = 'Player'
         AllPlayers       = 'All Players (show all round kills)'
         PickHl           = 'Highlights'
         PickAll          = 'All'
@@ -304,6 +351,7 @@ $script:I18n = @{
         ClipPost         = 'Post'
         ClipTip          = 'Trim around selected player kills (Pre s before first kill to Post s after last kill) for faster CS2 export'
         AddQueue         = '+ Add Queue'
+        QueueTip         = 'Same-map queue items share one CS2 instance'
         QRemove          = 'Remove'
         QClear           = 'Clear Queue'
         QColDemo         = 'Demo'
@@ -325,8 +373,18 @@ $script:I18n = @{
         BtnConvertStop   = 'Stop Export'
         BtnConvertStopping = 'Stopping…'
         ProgReady        = 'Ready'
+        ProgCancelled    = 'Export cancelled'
+        ProgIncomplete   = 'Export incomplete'
+        ProgDone         = 'Exported {0} CS2 DEM(s) (remember cl_demo_predict 0)'
+        Phase1Prog       = 'Phase 1/2: Exporting {0} R{1} ({2}/{3}){4}…'
+        Phase2Prog       = 'Phase 2/2: Recording {0} R{1} on {2}…'
+        Phase2Batch      = 'Phase 2/2: Batch recording {0} items on {1}…'
+        ToggleLogShow    = 'Live Log ▾'
+        ToggleLogHide    = 'Hide Log ▴'
+        CopyLog          = 'Copy'
+        CopiedLog        = '✓ Copied'
         LogTitle         = 'Live Log'
-        ClearLog         = 'Clear Log'
+        ClearLog         = 'Clear'
         TagNoScope       = 'NoScope'
         TagAir           = 'Air'
         TagSmoke         = 'Smoke'
@@ -365,69 +423,83 @@ function T([string]$Key, [object[]]$FmtArgs = @()) {
 function Get-UiTheme([string]$Mode) {
     if ($Mode -eq 'dark') {
         return @{
-            Mode          = 'dark'
-            Background    = [Drawing.Color]::FromArgb(14, 17, 24)
-            Header        = [Drawing.Color]::FromArgb(20, 25, 35)
-            HeaderBorder  = [Drawing.Color]::FromArgb(35, 44, 61)
-            Card          = [Drawing.Color]::FromArgb(22, 28, 39)
-            Input         = [Drawing.Color]::FromArgb(16, 21, 31)
-            Border        = [Drawing.Color]::FromArgb(38, 48, 67)
-            GridLine      = [Drawing.Color]::FromArgb(35, 44, 62)
-            Text          = [Drawing.Color]::FromArgb(238, 242, 250)
-            Muted         = [Drawing.Color]::FromArgb(144, 158, 184)
-            Accent        = [Drawing.Color]::FromArgb(115, 77, 255)
-            AccentEnd     = [Drawing.Color]::FromArgb(139, 92, 246)
-            AccentHover   = [Drawing.Color]::FromArgb(130, 96, 255)
-            SuccessBg     = [Drawing.Color]::FromArgb(18, 46, 36)
-            SuccessHover  = [Drawing.Color]::FromArgb(24, 62, 48)
-            SuccessBorder = [Drawing.Color]::FromArgb(31, 87, 68)
-            SuccessFg     = [Drawing.Color]::FromArgb(74, 222, 128)
-            DangerBg      = [Drawing.Color]::FromArgb(54, 23, 34)
-            DangerHoverBg = [Drawing.Color]::FromArgb(72, 29, 44)
-            DangerBorder  = [Drawing.Color]::FromArgb(128, 45, 70)
-            DangerFg      = [Drawing.Color]::FromArgb(251, 113, 133)
-            DangerDot     = [Drawing.Color]::FromArgb(244, 63, 94)
-            WarnBg        = [Drawing.Color]::FromArgb(54, 39, 14)
-            WarnHover     = [Drawing.Color]::FromArgb(72, 52, 19)
-            WarnBorder    = [Drawing.Color]::FromArgb(138, 96, 24)
-            WarnFg        = [Drawing.Color]::FromArgb(251, 191, 36)
-            WarnDot       = [Drawing.Color]::FromArgb(245, 158, 11)
-            ButtonSec     = [Drawing.Color]::FromArgb(30, 38, 53)
-            ButtonSecHov  = [Drawing.Color]::FromArgb(40, 50, 69)
-            ButtonBorder  = [Drawing.Color]::FromArgb(50, 63, 86)
+            Mode             = 'dark'
+            Background       = [Drawing.Color]::FromArgb(11, 15, 23)
+            Header           = [Drawing.Color]::FromArgb(16, 22, 34)
+            HeaderBorder     = [Drawing.Color]::FromArgb(29, 38, 56)
+            Card             = [Drawing.Color]::FromArgb(19, 26, 39)
+            Input            = [Drawing.Color]::FromArgb(13, 19, 30)
+            Border           = [Drawing.Color]::FromArgb(31, 43, 64)
+            GridLine         = [Drawing.Color]::FromArgb(31, 41, 59)
+            Text             = [Drawing.Color]::FromArgb(241, 245, 249)
+            Muted            = [Drawing.Color]::FromArgb(148, 163, 184)
+            Accent           = [Drawing.Color]::FromArgb(99, 102, 241)
+            AccentEnd        = [Drawing.Color]::FromArgb(124, 108, 246)
+            AccentHover      = [Drawing.Color]::FromArgb(116, 119, 248)
+            SuccessBg        = [Drawing.Color]::FromArgb(15, 42, 34)
+            SuccessHover     = [Drawing.Color]::FromArgb(20, 56, 45)
+            SuccessBorder    = [Drawing.Color]::FromArgb(28, 82, 65)
+            SuccessFg        = [Drawing.Color]::FromArgb(52, 211, 153)
+            DangerBg         = [Drawing.Color]::FromArgb(48, 20, 30)
+            DangerHoverBg    = [Drawing.Color]::FromArgb(64, 26, 39)
+            DangerBorder     = [Drawing.Color]::FromArgb(118, 40, 62)
+            DangerFg         = [Drawing.Color]::FromArgb(251, 113, 133)
+            DangerDot        = [Drawing.Color]::FromArgb(244, 63, 94)
+            WarnBg           = [Drawing.Color]::FromArgb(44, 32, 13)
+            WarnHover        = [Drawing.Color]::FromArgb(58, 42, 17)
+            WarnBorder       = [Drawing.Color]::FromArgb(120, 83, 22)
+            WarnFg           = [Drawing.Color]::FromArgb(251, 191, 36)
+            WarnDot          = [Drawing.Color]::FromArgb(245, 158, 11)
+            ButtonSec        = [Drawing.Color]::FromArgb(26, 35, 51)
+            ButtonSecHov     = [Drawing.Color]::FromArgb(35, 46, 66)
+            ButtonBorder     = [Drawing.Color]::FromArgb(46, 60, 84)
+            HoverRow         = [Drawing.Color]::FromArgb(22, 30, 45)
+            CoralBg          = [Drawing.Color]::FromArgb(56, 22, 34)
+            CoralBorder      = [Drawing.Color]::FromArgb(128, 42, 66)
+            CoralFg          = [Drawing.Color]::FromArgb(253, 164, 175)
+            IndigoPillBg     = [Drawing.Color]::FromArgb(32, 37, 74)
+            IndigoPillBorder = [Drawing.Color]::FromArgb(67, 76, 148)
+            IndigoPillFg     = [Drawing.Color]::FromArgb(165, 180, 252)
         }
     }
     return @{
-        Mode          = 'light'
-        Background    = [Drawing.Color]::FromArgb(243, 245, 250)
-        Header        = [Drawing.Color]::FromArgb(255, 255, 255)
-        HeaderBorder  = [Drawing.Color]::FromArgb(226, 232, 242)
-        Card          = [Drawing.Color]::FromArgb(255, 255, 255)
-        Input         = [Drawing.Color]::FromArgb(244, 246, 251)
-        Border        = [Drawing.Color]::FromArgb(221, 228, 240)
-        GridLine      = [Drawing.Color]::FromArgb(232, 237, 246)
-        Text          = [Drawing.Color]::FromArgb(23, 30, 46)
-        Muted         = [Drawing.Color]::FromArgb(100, 112, 138)
-        Accent        = [Drawing.Color]::FromArgb(108, 71, 255)
-        AccentEnd     = [Drawing.Color]::FromArgb(124, 92, 255)
-        AccentHover   = [Drawing.Color]::FromArgb(120, 86, 255)
-        SuccessBg     = [Drawing.Color]::FromArgb(232, 248, 240)
-        SuccessHover  = [Drawing.Color]::FromArgb(214, 242, 227)
-        SuccessBorder = [Drawing.Color]::FromArgb(166, 224, 194)
-        SuccessFg     = [Drawing.Color]::FromArgb(21, 114, 72)
-        DangerBg      = [Drawing.Color]::FromArgb(254, 236, 239)
-        DangerHoverBg = [Drawing.Color]::FromArgb(252, 218, 224)
-        DangerBorder  = [Drawing.Color]::FromArgb(242, 165, 179)
-        DangerFg      = [Drawing.Color]::FromArgb(190, 34, 58)
-        DangerDot     = [Drawing.Color]::FromArgb(229, 72, 93)
-        WarnBg        = [Drawing.Color]::FromArgb(255, 247, 230)
-        WarnHover     = [Drawing.Color]::FromArgb(253, 236, 200)
-        WarnBorder    = [Drawing.Color]::FromArgb(245, 206, 120)
-        WarnFg        = [Drawing.Color]::FromArgb(161, 98, 7)
-        WarnDot       = [Drawing.Color]::FromArgb(217, 119, 6)
-        ButtonSec     = [Drawing.Color]::FromArgb(241, 244, 250)
-        ButtonSecHov  = [Drawing.Color]::FromArgb(230, 235, 245)
-        ButtonBorder  = [Drawing.Color]::FromArgb(208, 216, 232)
+        Mode             = 'light'
+        Background       = [Drawing.Color]::FromArgb(245, 247, 251)
+        Header           = [Drawing.Color]::FromArgb(255, 255, 255)
+        HeaderBorder     = [Drawing.Color]::FromArgb(229, 234, 243)
+        Card             = [Drawing.Color]::FromArgb(255, 255, 255)
+        Input            = [Drawing.Color]::FromArgb(246, 248, 252)
+        Border           = [Drawing.Color]::FromArgb(226, 232, 242)
+        GridLine         = [Drawing.Color]::FromArgb(234, 238, 246)
+        Text             = [Drawing.Color]::FromArgb(15, 23, 42)
+        Muted            = [Drawing.Color]::FromArgb(100, 116, 139)
+        Accent           = [Drawing.Color]::FromArgb(79, 70, 229)
+        AccentEnd        = [Drawing.Color]::FromArgb(99, 102, 241)
+        AccentHover      = [Drawing.Color]::FromArgb(67, 56, 202)
+        SuccessBg        = [Drawing.Color]::FromArgb(236, 253, 245)
+        SuccessHover     = [Drawing.Color]::FromArgb(209, 250, 229)
+        SuccessBorder    = [Drawing.Color]::FromArgb(167, 243, 208)
+        SuccessFg        = [Drawing.Color]::FromArgb(4, 120, 87)
+        DangerBg         = [Drawing.Color]::FromArgb(255, 241, 242)
+        DangerHoverBg    = [Drawing.Color]::FromArgb(255, 228, 230)
+        DangerBorder     = [Drawing.Color]::FromArgb(254, 205, 211)
+        DangerFg         = [Drawing.Color]::FromArgb(190, 18, 60)
+        DangerDot        = [Drawing.Color]::FromArgb(244, 63, 94)
+        WarnBg           = [Drawing.Color]::FromArgb(255, 251, 235)
+        WarnHover        = [Drawing.Color]::FromArgb(254, 243, 199)
+        WarnBorder       = [Drawing.Color]::FromArgb(253, 230, 138)
+        WarnFg           = [Drawing.Color]::FromArgb(180, 83, 9)
+        WarnDot          = [Drawing.Color]::FromArgb(245, 158, 11)
+        ButtonSec        = [Drawing.Color]::FromArgb(248, 250, 252)
+        ButtonSecHov     = [Drawing.Color]::FromArgb(241, 245, 249)
+        ButtonBorder     = [Drawing.Color]::FromArgb(216, 223, 236)
+        HoverRow         = [Drawing.Color]::FromArgb(248, 250, 253)
+        CoralBg          = [Drawing.Color]::FromArgb(255, 241, 242)
+        CoralBorder      = [Drawing.Color]::FromArgb(254, 205, 211)
+        CoralFg          = [Drawing.Color]::FromArgb(190, 18, 60)
+        IndigoPillBg     = [Drawing.Color]::FromArgb(238, 242, 255)
+        IndigoPillBorder = [Drawing.Color]::FromArgb(199, 210, 254)
+        IndigoPillFg     = [Drawing.Color]::FromArgb(67, 56, 202)
     }
 }
 $script:Theme = Get-UiTheme $script:ThemeMode
@@ -446,34 +518,43 @@ using System.Windows.Forms;
 namespace CSGO2CS2App {
     public static class ThemePalette {
         public static bool IsDark = true;
-        public static Color Background = Color.FromArgb(14, 17, 24);
-        public static Color Card = Color.FromArgb(22, 28, 39);
-        public static Color Input = Color.FromArgb(16, 21, 31);
-        public static Color Border = Color.FromArgb(38, 48, 67);
-        public static Color Text = Color.FromArgb(238, 242, 250);
-        public static Color Muted = Color.FromArgb(144, 158, 184);
-        public static Color Accent = Color.FromArgb(115, 77, 255);
-        public static Color AccentEnd = Color.FromArgb(139, 92, 246);
-        public static Color AccentHover = Color.FromArgb(130, 96, 255);
-        public static Color ButtonSec = Color.FromArgb(30, 38, 53);
-        public static Color ButtonSecHover = Color.FromArgb(40, 50, 69);
-        public static Color ButtonBorder = Color.FromArgb(50, 63, 86);
-        public static Color ButtonDisabled = Color.FromArgb(26, 32, 44);
-        public static Color ButtonDisabledBorder = Color.FromArgb(40, 49, 66);
-        public static Color ButtonDisabledText = Color.FromArgb(92, 104, 128);
-        public static Color SuccessBg = Color.FromArgb(18, 46, 36);
-        public static Color SuccessHover = Color.FromArgb(24, 62, 48);
-        public static Color SuccessBorder = Color.FromArgb(31, 87, 68);
-        public static Color SuccessFg = Color.FromArgb(74, 222, 128);
-        public static Color DangerBg = Color.FromArgb(54, 23, 34);
-        public static Color DangerHoverBg = Color.FromArgb(72, 29, 44);
-        public static Color DangerBorder = Color.FromArgb(128, 45, 70);
+        public static Color Background = Color.FromArgb(11, 15, 23);
+        public static Color Card = Color.FromArgb(19, 26, 39);
+        public static Color Input = Color.FromArgb(13, 19, 30);
+        public static Color Border = Color.FromArgb(31, 43, 64);
+        public static Color Text = Color.FromArgb(241, 245, 249);
+        public static Color Muted = Color.FromArgb(148, 163, 184);
+        public static Color Accent = Color.FromArgb(99, 102, 241);
+        public static Color AccentEnd = Color.FromArgb(124, 108, 246);
+        public static Color AccentHover = Color.FromArgb(116, 119, 248);
+        public static Color ButtonSec = Color.FromArgb(26, 35, 51);
+        public static Color ButtonSecHover = Color.FromArgb(35, 46, 66);
+        public static Color ButtonBorder = Color.FromArgb(46, 60, 84);
+        public static Color ButtonDisabled = Color.FromArgb(22, 29, 43);
+        public static Color ButtonDisabledBorder = Color.FromArgb(52, 66, 92);
+        public static Color ButtonDisabledText = Color.FromArgb(132, 148, 175);
+        public static Color CheckboxBorder = Color.FromArgb(84, 100, 128);
+        public static Color SuccessBg = Color.FromArgb(15, 42, 34);
+        public static Color SuccessHover = Color.FromArgb(20, 56, 45);
+        public static Color SuccessBorder = Color.FromArgb(28, 82, 65);
+        public static Color SuccessFg = Color.FromArgb(52, 211, 153);
+        public static Color DangerBg = Color.FromArgb(48, 20, 30);
+        public static Color DangerHoverBg = Color.FromArgb(64, 26, 39);
+        public static Color DangerBorder = Color.FromArgb(118, 40, 62);
         public static Color DangerFg = Color.FromArgb(251, 113, 133);
-        public static Color WarnBg = Color.FromArgb(54, 39, 14);
-        public static Color WarnHover = Color.FromArgb(72, 52, 19);
-        public static Color WarnBorder = Color.FromArgb(138, 96, 24);
+        public static Color WarnBg = Color.FromArgb(44, 32, 13);
+        public static Color WarnHover = Color.FromArgb(58, 42, 17);
+        public static Color WarnBorder = Color.FromArgb(120, 83, 22);
         public static Color WarnFg = Color.FromArgb(251, 191, 36);
-        public static Color Selection = Color.FromArgb(36, 31, 66);
+        public static Color Selection = Color.FromArgb(31, 39, 68);
+        public static Color HoverRow = Color.FromArgb(22, 30, 45);
+        public static Color CoralBg = Color.FromArgb(56, 22, 34);
+        public static Color CoralBorder = Color.FromArgb(128, 42, 66);
+        public static Color CoralFg = Color.FromArgb(253, 164, 175);
+        public static Color IndigoPillBg = Color.FromArgb(32, 37, 74);
+        public static Color IndigoPillBorder = Color.FromArgb(67, 76, 148);
+        public static Color IndigoPillFg = Color.FromArgb(165, 180, 252);
+        public static Color Divider = Color.FromArgb(26, 148, 163, 184);
 
         public static void Sync(
             bool dark, Color bg, Color card, Color input, Color border, Color text, Color muted,
@@ -481,7 +562,9 @@ namespace CSGO2CS2App {
             Color btnSec, Color btnSecHover, Color btnBorder,
             Color successBg, Color successHover, Color successBorder, Color successFg,
             Color dangerBg, Color dangerHoverBg, Color dangerBorder, Color dangerFg,
-            Color warnBg, Color warnHover, Color warnBorder, Color warnFg
+            Color warnBg, Color warnHover, Color warnBorder, Color warnFg,
+            Color hoverRow, Color coralBg, Color coralBorder, Color coralFg,
+            Color indigoBg, Color indigoBorder, Color indigoFg
         ) {
             IsDark = dark;
             Background = bg; Card = card; Input = input; Border = border; Text = text; Muted = muted;
@@ -490,16 +573,22 @@ namespace CSGO2CS2App {
             SuccessBg = successBg; SuccessHover = successHover; SuccessBorder = successBorder; SuccessFg = successFg;
             DangerBg = dangerBg; DangerHoverBg = dangerHoverBg; DangerBorder = dangerBorder; DangerFg = dangerFg;
             WarnBg = warnBg; WarnHover = warnHover; WarnBorder = warnBorder; WarnFg = warnFg;
+            HoverRow = hoverRow; CoralBg = coralBg; CoralBorder = coralBorder; CoralFg = coralFg;
+            IndigoPillBg = indigoBg; IndigoPillBorder = indigoBorder; IndigoPillFg = indigoFg;
             if (dark) {
-                ButtonDisabled = Color.FromArgb(26, 32, 44);
-                ButtonDisabledBorder = Color.FromArgb(40, 49, 66);
-                ButtonDisabledText = Color.FromArgb(92, 104, 128);
-                Selection = Color.FromArgb(36, 31, 66);
+                ButtonDisabled = Color.FromArgb(22, 29, 43);
+                ButtonDisabledBorder = Color.FromArgb(52, 66, 92);
+                ButtonDisabledText = Color.FromArgb(132, 148, 175);
+                CheckboxBorder = Color.FromArgb(84, 100, 128);
+                Selection = Color.FromArgb(31, 39, 68);
+                Divider = Color.FromArgb(24, 148, 163, 184);
             } else {
-                ButtonDisabled = Color.FromArgb(241, 244, 249);
-                ButtonDisabledBorder = Color.FromArgb(221, 228, 240);
-                ButtonDisabledText = Color.FromArgb(155, 165, 185);
-                Selection = Color.FromArgb(239, 234, 255);
+                ButtonDisabled = Color.FromArgb(241, 245, 249);
+                ButtonDisabledBorder = Color.FromArgb(209, 217, 230);
+                ButtonDisabledText = Color.FromArgb(124, 138, 158);
+                CheckboxBorder = Color.FromArgb(148, 163, 184);
+                Selection = Color.FromArgb(238, 242, 255);
+                Divider = Color.FromArgb(22, 100, 116, 139);
             }
         }
     }
@@ -538,28 +627,56 @@ namespace CSGO2CS2App {
     }
 
     public class RoundPanel : Panel {
-        private Color fillColor = Color.FromArgb(22, 28, 39);
-        private Color borderColor = Color.FromArgb(38, 48, 67);
-        private int cornerRadius = 10;
+        private Color fillColor = Color.FromArgb(19, 26, 39);
+        private Color borderColor = Color.FromArgb(31, 43, 64);
+        private int cornerRadius = 12;
+        private bool elevated = false;
+        private int barDockEdge = 0; // 0=rounded box, 1=full top bar + bottom hairline, 2=full bottom bar + top hairline
         public Color FillColor { get { return fillColor; } set { fillColor = value; Invalidate(); } }
         public Color BorderColor { get { return borderColor; } set { borderColor = value; Invalidate(); } }
         public int CornerRadius { get { return cornerRadius; } set { cornerRadius = Math.Max(1, value); Invalidate(); } }
+        public bool Elevated { get { return elevated; } set { elevated = value; Invalidate(); } }
+        public int BarDockEdge { get { return barDockEdge; } set { barDockEdge = value; Invalidate(); } }
         public RoundPanel() {
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+        protected override void OnPaintBackground(PaintEventArgs e) {
+            e.Graphics.Clear(barDockEdge > 0 ? fillColor : DrawUtil.ResolveBg(this));
         }
         protected override void OnPaint(PaintEventArgs e) {
-            base.OnPaint(e);
             if (Width < 3 || Height < 3) return;
-            if (Width <= 6 || Height <= 6) {
+            if (barDockEdge > 0) {
+                using (SolidBrush br = new SolidBrush(fillColor)) e.Graphics.FillRectangle(br, ClientRectangle);
+                using (Pen pen = new Pen(borderColor, 1f)) {
+                    int yLine = barDockEdge == 1 ? Height - 1 : 0;
+                    e.Graphics.DrawLine(pen, 0, yLine, Width, yLine);
+                }
+                return;
+            }
+            if (Width <= 6 || Height <= 4) {
                 using (SolidBrush br = new SolidBrush(fillColor)) e.Graphics.FillRectangle(br, ClientRectangle);
                 return;
             }
+            e.Graphics.Clear(DrawUtil.ResolveBg(this));
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle r = new Rectangle(1, 1, Width - 3, Height - 3);
+            Rectangle r = new Rectangle(1, 1, Width - 3, elevated ? Height - 4 : Height - 3);
+            if (r.Width < 3 || r.Height < 3) return;
+            if (elevated && !ThemePalette.IsDark) {
+                Rectangle s2 = new Rectangle(r.X + 1, r.Y + 2, r.Width - 2, r.Height);
+                using (GraphicsPath sp2 = DrawUtil.RoundedRect(s2, cornerRadius))
+                using (SolidBrush sb2 = new SolidBrush(Color.FromArgb(8, 15, 23, 42))) e.Graphics.FillPath(sb2, sp2);
+                Rectangle s1 = new Rectangle(r.X, r.Y + 1, r.Width, r.Height);
+                using (GraphicsPath sp1 = DrawUtil.RoundedRect(s1, cornerRadius))
+                using (SolidBrush sb1 = new SolidBrush(Color.FromArgb(14, 15, 23, 42))) e.Graphics.FillPath(sb1, sp1);
+            }
             using (GraphicsPath path = DrawUtil.RoundedRect(r, cornerRadius)) {
                 using (SolidBrush br = new SolidBrush(fillColor)) e.Graphics.FillPath(br, path);
                 using (Pen pen = new Pen(borderColor, 1f)) e.Graphics.DrawPath(pen, path);
+            }
+            if (elevated && ThemePalette.IsDark && r.Width > cornerRadius * 2 + 4) {
+                using (Pen hi = new Pen(Color.FromArgb(16, 255, 255, 255), 1f)) {
+                    e.Graphics.DrawLine(hi, r.X + cornerRadius, r.Y + 1, r.Right - cornerRadius, r.Y + 1);
+                }
             }
         }
     }
@@ -567,9 +684,15 @@ namespace CSGO2CS2App {
     public class GlassButton : Button {
         private bool primary = false;
         private bool dangerHover = false;
+        private bool pill = false;
+        private bool ghost = false;
+        private Color dotColor = Color.Empty;
         private int statusTone = 0; // 0=Default, 1=Success, 2=Danger, 3=Warn
         public bool Primary { get { return primary; } set { primary = value; Invalidate(); } }
         public bool DangerHover { get { return dangerHover; } set { dangerHover = value; Invalidate(); } }
+        public bool Pill { get { return pill; } set { pill = value; Invalidate(); } }
+        public bool Ghost { get { return ghost; } set { ghost = value; Invalidate(); } }
+        public Color DotColor { get { return dotColor; } set { dotColor = value; Invalidate(); } }
         public int StatusTone { get { return statusTone; } set { statusTone = value; Invalidate(); } }
         private bool hovering = false;
         private bool pressing = false;
@@ -591,15 +714,18 @@ namespace CSGO2CS2App {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle r = new Rectangle(1, 1, Width - 3, Height - 3);
             if (r.Width < 2 || r.Height < 2) return;
+            int radius = pill ? Math.Max(4, r.Height / 2) : 8;
             Color fg;
-            using (GraphicsPath path = DrawUtil.RoundedRect(r, 7)) {
+            using (GraphicsPath path = DrawUtil.RoundedRect(r, radius)) {
                 if (!Enabled) {
-                    using (SolidBrush br = new SolidBrush(ThemePalette.ButtonDisabled)) e.Graphics.FillPath(br, path);
-                    using (Pen p = new Pen(ThemePalette.ButtonDisabledBorder, 1f)) e.Graphics.DrawPath(p, path);
+                    if (!ghost) {
+                        using (SolidBrush br = new SolidBrush(ThemePalette.ButtonDisabled)) e.Graphics.FillPath(br, path);
+                        using (Pen p = new Pen(ThemePalette.ButtonDisabledBorder, 1f)) e.Graphics.DrawPath(p, path);
+                    }
                     fg = ThemePalette.ButtonDisabledText;
                 } else if (Primary) {
-                    Color c1 = hovering ? ThemePalette.AccentHover : ThemePalette.Accent;
-                    Color c2 = hovering ? ThemePalette.AccentHover : ThemePalette.AccentEnd;
+                    Color c1 = pressing ? ThemePalette.Accent : (hovering ? ThemePalette.AccentHover : ThemePalette.Accent);
+                    Color c2 = pressing ? ThemePalette.Accent : (hovering ? ThemePalette.AccentHover : ThemePalette.AccentEnd);
                     using (LinearGradientBrush br = new LinearGradientBrush(r, c1, c2, LinearGradientMode.Horizontal)) e.Graphics.FillPath(br, path);
                     fg = Color.White;
                 } else if (statusTone == 1) {
@@ -621,6 +747,13 @@ namespace CSGO2CS2App {
                     using (SolidBrush br = new SolidBrush(ThemePalette.DangerHoverBg)) e.Graphics.FillPath(br, path);
                     using (Pen p = new Pen(ThemePalette.DangerBorder, 1f)) e.Graphics.DrawPath(p, path);
                     fg = ThemePalette.DangerFg;
+                } else if (ghost) {
+                    if (hovering || pressing) {
+                        using (SolidBrush br = new SolidBrush(ThemePalette.ButtonSecHover)) e.Graphics.FillPath(br, path);
+                        fg = ThemePalette.Text;
+                    } else {
+                        fg = ThemePalette.Muted;
+                    }
                 } else {
                     Color bg = hovering ? ThemePalette.ButtonSecHover : ThemePalette.ButtonSec;
                     using (SolidBrush br = new SolidBrush(bg)) e.Graphics.FillPath(br, path);
@@ -628,26 +761,239 @@ namespace CSGO2CS2App {
                     fg = ThemePalette.Text;
                 }
             }
-            TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(6, 0, Math.Max(1, Width - 12), Height), fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            if (!dotColor.IsEmpty) {
+                Size ts = TextRenderer.MeasureText(e.Graphics, Text, Font, new Size(Math.Max(1, Width - 20), Height), TextFormatFlags.NoPadding);
+                int dotSz = Math.Max(6, Math.Min(8, Height / 4));
+                int gap = 6;
+                int totalW = Math.Min(Width - 12, dotSz + gap + ts.Width);
+                int startX = Math.Max(8, (Width - totalW) / 2);
+                int dotY = (Height - dotSz) / 2;
+                using (SolidBrush dBr = new SolidBrush(dotColor)) e.Graphics.FillEllipse(dBr, startX, dotY, dotSz, dotSz);
+                Rectangle tr = new Rectangle(startX + dotSz + gap, 0, Math.Max(1, Width - (startX + dotSz + gap) - 6), Height);
+                TextRenderer.DrawText(e.Graphics, Text, Font, tr, fg, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            } else {
+                TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(8, 0, Math.Max(1, Width - 16), Height), fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            }
         }
     }
 
     public class ModernComboBox : ComboBox {
+        private bool hovering = false;
+        private bool dropped = false;
         public ModernComboBox() {
             DropDownStyle = ComboBoxStyle.DropDownList;
             FlatStyle = FlatStyle.Flat;
             DrawMode = DrawMode.OwnerDrawFixed;
-            ItemHeight = 22;
+            ItemHeight = 26;
+        }
+        protected override void OnMouseEnter(EventArgs e) { hovering = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hovering = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void OnDropDown(EventArgs e) { dropped = true; Invalidate(); base.OnDropDown(e); }
+        protected override void OnDropDownClosed(EventArgs e) { dropped = false; Invalidate(); base.OnDropDownClosed(e); }
+        protected override void OnSelectedIndexChanged(EventArgs e) { Invalidate(); base.OnSelectedIndexChanged(e); }
+        protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+        protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+        protected override void OnResize(EventArgs e) { Invalidate(); base.OnResize(e); }
+        private void DrawComboSurface(Graphics g) {
+            if (Width < 6 || Height < 6) return;
+            g.Clear(DrawUtil.ResolveBg(this));
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(1, 1, Width - 3, Height - 3);
+            Color fill = Enabled ? ThemePalette.Input : ThemePalette.ButtonDisabled;
+            Color bdr = !Enabled ? ThemePalette.ButtonDisabledBorder : ((Focused || dropped) ? ThemePalette.Accent : (hovering ? ThemePalette.ButtonBorder : ThemePalette.Border));
+            using (GraphicsPath path = DrawUtil.RoundedRect(r, 7)) {
+                using (SolidBrush br = new SolidBrush(fill)) g.FillPath(br, path);
+                using (Pen pen = new Pen(bdr, 1f)) g.DrawPath(pen, path);
+            }
+            string txt = SelectedIndex >= 0 && SelectedIndex < Items.Count && Items[SelectedIndex] != null ? Items[SelectedIndex].ToString() : Text;
+            Color fg = Enabled ? ThemePalette.Text : ThemePalette.ButtonDisabledText;
+            Rectangle tr = new Rectangle(10, 0, Math.Max(1, Width - 34), Height);
+            TextRenderer.DrawText(g, txt ?? string.Empty, Font, tr, fg, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            float cx = Width - 16f;
+            float cy = Height / 2f;
+            using (Pen chev = new Pen(Enabled ? ThemePalette.Muted : ThemePalette.ButtonDisabledText, 1.6f)) {
+                chev.StartCap = LineCap.Round; chev.EndCap = LineCap.Round; chev.LineJoin = LineJoin.Round;
+                g.DrawLines(chev, new PointF[] { new PointF(cx - 4f, cy - 2f), new PointF(cx, cy + 2f), new PointF(cx + 4f, cy - 2f) });
+            }
+        }
+        protected override void WndProc(ref Message m) {
+            const int WM_PAINT = 0x000F;
+            const int WM_ERASEBKGND = 0x0014;
+            const int WM_PRINT = 0x0317;
+            const int WM_PRINTCLIENT = 0x0318;
+            if (m.Msg == WM_ERASEBKGND) {
+                m.Result = (IntPtr)1;
+                return;
+            }
+            base.WndProc(ref m);
+            if (m.Msg == WM_PAINT) {
+                try {
+                    using (Graphics g = Graphics.FromHwnd(Handle)) DrawComboSurface(g);
+                } catch {}
+            } else if ((m.Msg == WM_PRINT || m.Msg == WM_PRINTCLIENT) && m.WParam != IntPtr.Zero) {
+                try {
+                    using (Graphics g = Graphics.FromHdc(m.WParam)) DrawComboSurface(g);
+                } catch {}
+            }
         }
         protected override void OnDrawItem(DrawItemEventArgs e) {
             if (e.Index < 0 || e.Index >= Items.Count) return;
-            bool selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
-            Color bg = selected ? ThemePalette.Selection : ThemePalette.Input;
-            Color fg = ThemePalette.Text;
+            bool isEdit = (e.State & DrawItemState.ComboBoxEdit) == DrawItemState.ComboBoxEdit;
+            bool selected = !isEdit && ((e.State & DrawItemState.Selected) == DrawItemState.Selected);
+            Color bg = selected ? ThemePalette.Selection : (isEdit ? ThemePalette.Input : ThemePalette.Card);
+            Color fg = Enabled ? ThemePalette.Text : ThemePalette.ButtonDisabledText;
             using (SolidBrush b = new SolidBrush(bg)) e.Graphics.FillRectangle(b, e.Bounds);
             string txt = Items[e.Index] != null ? Items[e.Index].ToString() : string.Empty;
-            Rectangle tr = new Rectangle(e.Bounds.X + 8, e.Bounds.Y, Math.Max(1, e.Bounds.Width - 12), e.Bounds.Height);
+            Rectangle tr = new Rectangle(e.Bounds.X + 10, e.Bounds.Y, Math.Max(1, e.Bounds.Width - 16), e.Bounds.Height);
             TextRenderer.DrawText(e.Graphics, txt, Font, tr, fg, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+    }
+
+    public class ModernCheckBox : Control {
+        private bool isChecked = false;
+        private bool hovering = false;
+        public event EventHandler CheckedChanged;
+        public bool Checked {
+            get { return isChecked; }
+            set {
+                if (isChecked != value) {
+                    isChecked = value;
+                    Invalidate();
+                    if (CheckedChanged != null) CheckedChanged(this, EventArgs.Empty);
+                }
+            }
+        }
+        public ModernCheckBox() {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Cursor = Cursors.Hand;
+        }
+        public void PerformClick() {
+            if (Enabled) Checked = !Checked;
+        }
+        protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Cursor = Enabled ? Cursors.Hand : Cursors.Default; Invalidate(); }
+        protected override void OnMouseEnter(EventArgs e) { hovering = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hovering = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnClick(EventArgs e) { PerformClick(); base.OnClick(e); }
+        protected override void OnKeyDown(KeyEventArgs e) {
+            if (e.KeyCode == Keys.Space) {
+                PerformClick();
+                e.Handled = true;
+                return;
+            }
+            base.OnKeyDown(e);
+        }
+        protected override void OnPaintBackground(PaintEventArgs e) { e.Graphics.Clear(DrawUtil.ResolveBg(this)); }
+        protected override void OnPaint(PaintEventArgs e) {
+            e.Graphics.Clear(DrawUtil.ResolveBg(this));
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            int boxSz = Math.Max(14, Math.Min(18, Height - 4));
+            int boxX = 1;
+            int boxY = (Height - boxSz) / 2;
+            Rectangle boxR = new Rectangle(boxX, boxY, boxSz, boxSz);
+            using (GraphicsPath bp = DrawUtil.RoundedRect(boxR, 5)) {
+                if (!Enabled) {
+                    using (SolidBrush br = new SolidBrush(ThemePalette.ButtonDisabled)) e.Graphics.FillPath(br, bp);
+                    using (Pen pn = new Pen(ThemePalette.ButtonDisabledBorder, 1f)) e.Graphics.DrawPath(pn, bp);
+                } else if (isChecked) {
+                    Color c = hovering ? ThemePalette.AccentHover : ThemePalette.Accent;
+                    using (SolidBrush br = new SolidBrush(c)) e.Graphics.FillPath(br, bp);
+                    using (Pen cp = new Pen(Color.White, 1.9f)) {
+                        cp.StartCap = LineCap.Round; cp.EndCap = LineCap.Round; cp.LineJoin = LineJoin.Round;
+                        e.Graphics.DrawLines(cp, new PointF[] {
+                            new PointF(boxX + boxSz * 0.24f, boxY + boxSz * 0.52f),
+                            new PointF(boxX + boxSz * 0.44f, boxY + boxSz * 0.72f),
+                            new PointF(boxX + boxSz * 0.78f, boxY + boxSz * 0.29f)
+                        });
+                    }
+                } else {
+                    using (SolidBrush br = new SolidBrush(ThemePalette.Input)) e.Graphics.FillPath(br, bp);
+                    using (Pen pn = new Pen(hovering ? ThemePalette.Accent : ThemePalette.CheckboxBorder, 1.25f)) e.Graphics.DrawPath(pn, bp);
+                }
+            }
+            int tx = boxX + boxSz + 8;
+            Color fg = Enabled ? ThemePalette.Text : ThemePalette.ButtonDisabledText;
+            TextRenderer.DrawText(e.Graphics, Text ?? string.Empty, Font, new Rectangle(tx, 0, Math.Max(1, Width - tx - 2), Height), fg, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+    }
+
+    public class CompactStepper : Control {
+        private decimal minimum = 1m;
+        private decimal maximum = 60m;
+        private decimal val = 8m;
+        private string suffix = "s";
+        private int hoverPart = 0; // -1=minus, 0=none, 1=plus
+        public event EventHandler ValueChanged;
+        public decimal Minimum { get { return minimum; } set { minimum = value; if (val < minimum) Value = minimum; Invalidate(); } }
+        public decimal Maximum { get { return maximum; } set { maximum = value; if (val > maximum) Value = maximum; Invalidate(); } }
+        public string Suffix { get { return suffix; } set { suffix = value ?? ""; Invalidate(); } }
+        public decimal Value {
+            get { return val; }
+            set {
+                decimal clamped = Math.Max(minimum, Math.Min(maximum, value));
+                if (val != clamped) {
+                    val = clamped;
+                    Invalidate();
+                    if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
+                }
+            }
+        }
+        public CompactStepper() {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Cursor = Cursors.Hand;
+        }
+        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Cursor = Enabled ? Cursors.Hand : Cursors.Default; Invalidate(); }
+        protected override void OnMouseMove(MouseEventArgs e) {
+            int btnW = Math.Max(20, Math.Min(28, Width / 3));
+            int np = !Enabled ? 0 : (e.X < btnW ? -1 : (e.X >= Width - btnW ? 1 : 0));
+            if (np != hoverPart) { hoverPart = np; Invalidate(); }
+            base.OnMouseMove(e);
+        }
+        protected override void OnMouseLeave(EventArgs e) { if (hoverPart != 0) { hoverPart = 0; Invalidate(); } base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) {
+            if (Enabled && e.Button == MouseButtons.Left) {
+                int btnW = Math.Max(20, Math.Min(28, Width / 3));
+                if (e.X < btnW) Value = val - 1m;
+                else if (e.X >= Width - btnW) Value = val + 1m;
+            }
+            base.OnMouseDown(e);
+        }
+        protected override void OnMouseWheel(MouseEventArgs e) {
+            if (Enabled && e.Delta != 0) Value = val + (e.Delta > 0 ? 1m : -1m);
+            base.OnMouseWheel(e);
+        }
+        protected override void OnPaintBackground(PaintEventArgs e) { e.Graphics.Clear(DrawUtil.ResolveBg(this)); }
+        protected override void OnPaint(PaintEventArgs e) {
+            e.Graphics.Clear(DrawUtil.ResolveBg(this));
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(1, 1, Width - 3, Height - 3);
+            if (r.Width < 12 || r.Height < 8) return;
+            Color bg = Enabled ? ThemePalette.Input : ThemePalette.ButtonDisabled;
+            Color bdr = Enabled ? ThemePalette.Border : ThemePalette.ButtonDisabledBorder;
+            int btnW = Math.Max(20, Math.Min(28, Width / 3));
+            using (GraphicsPath path = DrawUtil.RoundedRect(r, 7)) {
+                using (SolidBrush br = new SolidBrush(bg)) e.Graphics.FillPath(br, path);
+                if (Enabled && hoverPart != 0) {
+                    e.Graphics.SetClip(path);
+                    Rectangle hr = hoverPart < 0 ? new Rectangle(0, 0, btnW, Height) : new Rectangle(Width - btnW, 0, btnW, Height);
+                    using (SolidBrush hbr = new SolidBrush(ThemePalette.ButtonSecHover)) e.Graphics.FillRectangle(hbr, hr);
+                    e.Graphics.ResetClip();
+                }
+                using (Pen pen = new Pen(bdr, 1f)) e.Graphics.DrawPath(pen, path);
+            }
+            using (Pen sep = new Pen(ThemePalette.Divider, 1f)) {
+                e.Graphics.DrawLine(sep, btnW, r.Y + 4, btnW, r.Bottom - 4);
+                e.Graphics.DrawLine(sep, Width - btnW, r.Y + 4, Width - btnW, r.Bottom - 4);
+            }
+            Color fg = Enabled ? ThemePalette.Text : ThemePalette.ButtonDisabledText;
+            Color opFg = Enabled ? ThemePalette.Muted : ThemePalette.ButtonDisabledText;
+            TextRenderer.DrawText(e.Graphics, "−", Font, new Rectangle(1, 0, btnW, Height), hoverPart < 0 ? fg : opFg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(e.Graphics, ((int)val).ToString() + suffix, Font, new Rectangle(btnW, 0, Math.Max(1, Width - btnW * 2), Height), fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(e.Graphics, "+", Font, new Rectangle(Width - btnW, 0, btnW, Height), hoverPart > 0 ? fg : opFg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
     }
 
@@ -659,11 +1005,15 @@ namespace CSGO2CS2App {
         public bool Checked { get; set; }
         public string HighlightTag { get; set; }
         public int HighlightLevel { get; set; }
+        public string ClutchTag { get; set; }
+        public bool ClutchWon { get; set; }
         public string[] ExtraTags { get; set; }
         public RoundRowItem() {
             Summary = string.Empty;
             TooltipText = string.Empty;
             HighlightTag = string.Empty;
+            ClutchTag = string.Empty;
+            ClutchWon = false;
             ExtraTags = new string[0];
         }
         public override string ToString() {
@@ -672,13 +1022,27 @@ namespace CSGO2CS2App {
     }
 
     public class RoundChecklistBox : ListBox {
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+        private static extern int SetWindowTheme(IntPtr hWnd, string pszSubAppName, string pszSubIdList);
+        [DllImport("uxtheme.dll", EntryPoint = "#133")]
+        private static extern bool AllowDarkModeForWindow(IntPtr hWnd, bool allow);
         public event EventHandler CheckChanged;
+        private int hoverIndex = -1;
         public RoundChecklistBox() {
             DrawMode = DrawMode.OwnerDrawFixed;
             BorderStyle = BorderStyle.None;
             IntegralHeight = false;
             DoubleBuffered = true;
-            ItemHeight = 30;
+            ItemHeight = 40;
+        }
+        public void ApplyScrollChrome() {
+            if (!IsHandleCreated) return;
+            try { AllowDarkModeForWindow(Handle, ThemePalette.IsDark); } catch {}
+            try { SetWindowTheme(Handle, ThemePalette.IsDark ? "DarkMode_Explorer" : "Explorer", null); } catch {}
+        }
+        protected override void OnHandleCreated(EventArgs e) {
+            base.OnHandleCreated(e);
+            ApplyScrollChrome();
         }
         public void SetItemChecked(int index, bool value) {
             if (index < 0 || index >= Items.Count) return;
@@ -709,6 +1073,25 @@ namespace CSGO2CS2App {
             Invalidate(GetItemRectangle(index));
             if (CheckChanged != null) CheckChanged(this, EventArgs.Empty);
         }
+        protected override void OnMouseMove(MouseEventArgs e) {
+            int ni = IndexFromPoint(e.Location);
+            if (ni < 0 || ni >= Items.Count) ni = -1;
+            if (ni != hoverIndex) {
+                int old = hoverIndex;
+                hoverIndex = ni;
+                if (old >= 0 && old < Items.Count) Invalidate(GetItemRectangle(old));
+                if (hoverIndex >= 0 && hoverIndex < Items.Count) Invalidate(GetItemRectangle(hoverIndex));
+            }
+            base.OnMouseMove(e);
+        }
+        protected override void OnMouseLeave(EventArgs e) {
+            if (hoverIndex >= 0) {
+                int old = hoverIndex;
+                hoverIndex = -1;
+                if (old < Items.Count) Invalidate(GetItemRectangle(old));
+            }
+            base.OnMouseLeave(e);
+        }
         protected override void OnMouseDown(MouseEventArgs e) {
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
@@ -727,16 +1110,16 @@ namespace CSGO2CS2App {
         private static int DrawTagPill(Graphics g, Font f, int x, int rowTop, int rowH, string text, Color bg, Color border, Color fg) {
             if (string.IsNullOrEmpty(text)) return x;
             Size sz = TextRenderer.MeasureText(g, text, f, new Size(200, rowH), TextFormatFlags.NoPadding);
-            int pw = sz.Width + 10;
-            int ph = Math.Min(rowH - 8, 19);
+            int pw = sz.Width + 12;
+            int ph = Math.Min(rowH - 12, 22);
             int py = rowTop + (rowH - ph) / 2;
             Rectangle pr = new Rectangle(x, py, pw, ph);
-            using (GraphicsPath pp = DrawUtil.RoundedRect(pr, 4)) {
+            using (GraphicsPath pp = DrawUtil.RoundedRect(pr, 6)) {
                 using (SolidBrush br = new SolidBrush(bg)) g.FillPath(br, pp);
                 using (Pen pn = new Pen(border, 1f)) g.DrawPath(pn, pp);
             }
             TextRenderer.DrawText(g, text, f, pr, fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-            return x + pw + 5;
+            return x + pw + 6;
         }
         protected override void OnDrawItem(DrawItemEventArgs e) {
             if (e.Index < 0 || e.Index >= Items.Count) return;
@@ -744,43 +1127,56 @@ namespace CSGO2CS2App {
             if (item == null) return;
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            Color rowBg = item.Checked ? ThemePalette.Selection : ThemePalette.Input;
+            bool isHover = (e.Index == hoverIndex);
+            Color rowBg = item.Checked ? ThemePalette.Selection : (isHover ? ThemePalette.HoverRow : ThemePalette.Input);
             using (SolidBrush bgBr = new SolidBrush(rowBg)) g.FillRectangle(bgBr, e.Bounds);
 
-            int boxSz = Math.Max(13, Math.Min(16, e.Bounds.Height - 14));
-            int boxX = e.Bounds.X + 7;
+            if (item.Checked) {
+                Rectangle barR = new Rectangle(e.Bounds.X + 2, e.Bounds.Y + 7, 3, Math.Max(8, e.Bounds.Height - 14));
+                using (GraphicsPath barP = DrawUtil.RoundedRect(barR, 2))
+                using (SolidBrush barBr = new SolidBrush(ThemePalette.Accent)) g.FillPath(barBr, barP);
+            }
+
+            int boxSz = Math.Max(14, Math.Min(17, e.Bounds.Height - 20));
+            int boxX = e.Bounds.X + 12;
             int boxY = e.Bounds.Y + (e.Bounds.Height - boxSz) / 2;
             Rectangle cbRect = new Rectangle(boxX, boxY, boxSz, boxSz);
-            using (GraphicsPath cbPath = DrawUtil.RoundedRect(cbRect, 4)) {
+            using (GraphicsPath cbPath = DrawUtil.RoundedRect(cbRect, 5)) {
                 if (item.Checked) {
                     using (SolidBrush br = new SolidBrush(ThemePalette.Accent)) g.FillPath(br, cbPath);
-                    using (Pen cp = new Pen(Color.White, 1.8f)) {
+                    using (Pen cp = new Pen(Color.White, 1.9f)) {
                         cp.StartCap = LineCap.Round; cp.EndCap = LineCap.Round; cp.LineJoin = LineJoin.Round;
                         PointF p1 = new PointF(boxX + boxSz * 0.24f, boxY + boxSz * 0.52f);
                         PointF p2 = new PointF(boxX + boxSz * 0.44f, boxY + boxSz * 0.72f);
-                        PointF p3 = new PointF(boxX + boxSz * 0.78f, boxY + boxSz * 0.30f);
+                        PointF p3 = new PointF(boxX + boxSz * 0.78f, boxY + boxSz * 0.29f);
                         g.DrawLines(cp, new PointF[] { p1, p2, p3 });
                     }
                 } else {
                     using (SolidBrush br = new SolidBrush(ThemePalette.Card)) g.FillPath(br, cbPath);
-                    using (Pen pn = new Pen(ThemePalette.ButtonBorder, 1f)) g.DrawPath(pn, cbPath);
+                    using (Pen pn = new Pen(isHover ? ThemePalette.Accent : ThemePalette.CheckboxBorder, 1.25f)) g.DrawPath(pn, cbPath);
                 }
             }
 
-            int x = boxX + boxSz + 8;
+            int x = boxX + boxSz + 10;
             using (Font boldF = new Font(Font.FontFamily, Font.Size, FontStyle.Bold))
-            using (Font tagF = new Font(Font.FontFamily, Math.Max(7.25f, Font.Size - 1.25f), FontStyle.Bold)) {
+            using (Font tagF = new Font(Font.FontFamily, Math.Max(7.5f, Font.Size - 1.0f), FontStyle.Bold)) {
                 string rTxt = "R" + item.RoundNumber.ToString();
                 Size rSz = TextRenderer.MeasureText(g, rTxt, boldF, new Size(80, e.Bounds.Height), TextFormatFlags.NoPadding);
-                int rW = Math.Max(30, rSz.Width + 4);
+                int rW = Math.Max(34, rSz.Width + 6);
                 TextRenderer.DrawText(g, rTxt, boldF, new Rectangle(x, e.Bounds.Y, rW, e.Bounds.Height), ThemePalette.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-                x += rW + 4;
+                x += rW + 6;
 
                 if (!string.IsNullOrEmpty(item.HighlightTag)) {
-                    Color hBg = item.HighlightLevel >= 2 ? ThemePalette.WarnBg : ThemePalette.Selection;
-                    Color hBd = item.HighlightLevel >= 2 ? ThemePalette.WarnBorder : ThemePalette.Accent;
-                    Color hFg = item.HighlightLevel >= 2 ? ThemePalette.WarnFg : ThemePalette.AccentHover;
+                    Color hBg = item.HighlightLevel >= 3 ? ThemePalette.WarnBg : (item.HighlightLevel == 2 ? ThemePalette.CoralBg : ThemePalette.IndigoPillBg);
+                    Color hBd = item.HighlightLevel >= 3 ? ThemePalette.WarnBorder : (item.HighlightLevel == 2 ? ThemePalette.CoralBorder : ThemePalette.IndigoPillBorder);
+                    Color hFg = item.HighlightLevel >= 3 ? ThemePalette.WarnFg : (item.HighlightLevel == 2 ? ThemePalette.CoralFg : ThemePalette.IndigoPillFg);
                     x = DrawTagPill(g, tagF, x, e.Bounds.Y, e.Bounds.Height, item.HighlightTag, hBg, hBd, hFg);
+                }
+                if (!string.IsNullOrEmpty(item.ClutchTag)) {
+                    Color cBg = item.ClutchWon ? ThemePalette.SuccessBg : ThemePalette.ButtonSec;
+                    Color cBd = item.ClutchWon ? ThemePalette.SuccessBorder : ThemePalette.ButtonBorder;
+                    Color cFg = item.ClutchWon ? ThemePalette.SuccessFg : ThemePalette.Muted;
+                    x = DrawTagPill(g, tagF, x, e.Bounds.Y, e.Bounds.Height, item.ClutchTag, cBg, cBd, cFg);
                 }
                 if (item.ExtraTags != null) {
                     int drawn = 0;
@@ -792,12 +1188,12 @@ namespace CSGO2CS2App {
                 }
             }
 
-            int remW = Math.Max(20, e.Bounds.Right - x - 6);
+            int remW = Math.Max(20, e.Bounds.Right - x - 10);
             Color txtCol = item.KillCount > 0 ? ThemePalette.Text : ThemePalette.Muted;
             TextRenderer.DrawText(g, item.Summary ?? string.Empty, Font, new Rectangle(x, e.Bounds.Y, remW, e.Bounds.Height), txtCol, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
 
-            using (Pen sep = new Pen(ThemePalette.Border, 1f)) {
-                g.DrawLine(sep, e.Bounds.X + 6, e.Bounds.Bottom - 1, e.Bounds.Right - 6, e.Bounds.Bottom - 1);
+            using (Pen sep = new Pen(ThemePalette.Divider, 1f)) {
+                g.DrawLine(sep, e.Bounds.X + 12, e.Bounds.Bottom - 1, e.Bounds.Right - 12, e.Bounds.Bottom - 1);
             }
         }
     }
@@ -1010,20 +1406,26 @@ function Sync-Palette {
         $script:Theme.ButtonSec, $script:Theme.ButtonSecHov, $script:Theme.ButtonBorder,
         $script:Theme.SuccessBg, $script:Theme.SuccessHover, $script:Theme.SuccessBorder, $script:Theme.SuccessFg,
         $script:Theme.DangerBg, $script:Theme.DangerHoverBg, $script:Theme.DangerBorder, $script:Theme.DangerFg,
-        $script:Theme.WarnBg, $script:Theme.WarnHover, $script:Theme.WarnBorder, $script:Theme.WarnFg
+        $script:Theme.WarnBg, $script:Theme.WarnHover, $script:Theme.WarnBorder, $script:Theme.WarnFg,
+        $script:Theme.HoverRow, $script:Theme.CoralBg, $script:Theme.CoralBorder, $script:Theme.CoralFg,
+        $script:Theme.IndigoPillBg, $script:Theme.IndigoPillBorder, $script:Theme.IndigoPillFg
     )
 }
 Sync-Palette
 
 function Dpx([double]$v) { return [int][Math]::Round($v * $script:UiScale) }
 
+$script:SectionBadgePanels = New-Object System.Collections.ArrayList
+$script:SectionBadgeLabels = New-Object System.Collections.ArrayList
+
 function New-Panel {
-    param([Windows.Forms.Control]$Parent, [int]$X, [int]$Y, [int]$W, [int]$H, [Drawing.Color]$Fill = [Drawing.Color]::Empty, [Drawing.Color]$Border = [Drawing.Color]::Empty, [switch]$Card)
+    param([Windows.Forms.Control]$Parent, [int]$X, [int]$Y, [int]$W, [int]$H, [Drawing.Color]$Fill = [Drawing.Color]::Empty, [Drawing.Color]$Border = [Drawing.Color]::Empty, [switch]$Card, [switch]$Elevated)
     $p = New-Object CSGO2CS2App.RoundPanel
     $p.Location = New-Object Drawing.Point($X, $Y)
     $p.Size = New-Object Drawing.Size($W, $H)
     $p.FillColor = if ($Fill.IsEmpty) { $script:Theme.Card } else { $Fill }
     $p.BorderColor = if ($Border.IsEmpty) { $script:Theme.Border } else { $Border }
+    if ($Elevated) { $p.Elevated = $true }
     if ($W -le 6 -or $H -le 6) { $p.CornerRadius = 2 }
     $Parent.Controls.Add($p)
     if ($Card) { [void]$script:CardPanels.Add($p) }
@@ -1032,9 +1434,13 @@ function New-Panel {
 
 function Add-SectionHeader {
     param([Windows.Forms.Control]$Parent, [string]$Num, [string]$Title, [int]$X, [int]$Y, [int]$W)
-    $nLbl = New-Label $Parent $Num $X $Y (Dpx 24) (Dpx 20) -FontSize 9.25 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.Accent
-    [void]$script:AccentStepLabels.Add($nLbl)
-    $tLbl = New-Label $Parent $Title ($X + (Dpx 24)) $Y ([Math]::Max((Dpx 60), $W - (Dpx 24))) (Dpx 20) -FontSize 9.25 -Style ([Drawing.FontStyle]::Bold)
+    $badge = New-Panel $Parent $X $Y (Dpx 26) (Dpx 20) $script:Theme.IndigoPillBg $script:Theme.IndigoPillBorder
+    $badge.CornerRadius = 6
+    [void]$script:SectionBadgePanels.Add($badge)
+    $nLbl = New-Label $badge $Num 0 0 (Dpx 26) (Dpx 20) -FontSize 8.25 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.IndigoPillFg
+    $nLbl.TextAlign = [Drawing.ContentAlignment]::MiddleCenter
+    [void]$script:SectionBadgeLabels.Add($nLbl)
+    $tLbl = New-Label $Parent $Title ($X + (Dpx 34)) ($Y - 1) ([Math]::Max((Dpx 60), $W - (Dpx 34))) (Dpx 22) -FontSize 9.75 -Style ([Drawing.FontStyle]::Bold)
     return $tLbl
 }
 
@@ -1777,8 +2183,9 @@ function Show-AvatarManagerDialog([Windows.Forms.IWin32Window]$Owner = $null, [s
     $libBar.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
     [void](New-Label $libBar $(if ($script:Lang -eq 'en') { 'Logos:' } else { '队标库：' }) (Dpx 10) (Dpx 9) (Dpx 54) (Dpx 20) -FontSize 8.75 -Color $script:Theme.Muted)
     $cmbLogoLib = New-Object CSGO2CS2App.ModernComboBox
-    $cmbLogoLib.Location = New-Object Drawing.Point((Dpx 68), (Dpx 5))
-    $cmbLogoLib.Size = New-Object Drawing.Size((Dpx 284), (Dpx 28))
+    $cmbLogoLib.Location = New-Object Drawing.Point((Dpx 68), (Dpx 4))
+    $cmbLogoLib.Size = New-Object Drawing.Size((Dpx 284), (Dpx 32))
+    $cmbLogoLib.ItemHeight = Dpx 26
     $cmbLogoLib.Font = New-Object Drawing.Font('Microsoft YaHei UI', 9)
     $cmbLogoLib.BackColor = $script:Theme.Input; $cmbLogoLib.ForeColor = $script:Theme.Text
     $cmbLogoLib.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
@@ -1793,8 +2200,9 @@ function Show-AvatarManagerDialog([Windows.Forms.IWin32Window]$Owner = $null, [s
     $bgBar.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
     [void](New-Label $bgBar $(if ($script:Lang -eq 'en') { 'Transparent BG:' } else { '透明底色：' }) (Dpx 10) (Dpx 7) (Dpx 96) (Dpx 20) -FontSize 8.75 -Color $script:Theme.Muted)
     $cmbAvBg = New-Object CSGO2CS2App.ModernComboBox
-    $cmbAvBg.Location = New-Object Drawing.Point((Dpx 110), (Dpx 3))
-    $cmbAvBg.Size = New-Object Drawing.Size((Dpx 562), (Dpx 28))
+    $cmbAvBg.Location = New-Object Drawing.Point((Dpx 110), (Dpx 1))
+    $cmbAvBg.Size = New-Object Drawing.Size((Dpx 562), (Dpx 32))
+    $cmbAvBg.ItemHeight = Dpx 26
     $cmbAvBg.Font = New-Object Drawing.Font('Microsoft YaHei UI', 9)
     $cmbAvBg.BackColor = $script:Theme.Input; $cmbAvBg.ForeColor = $script:Theme.Text
     $cmbAvBg.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
@@ -2264,8 +2672,9 @@ function Show-ToolboxDialog([Windows.Forms.IWin32Window]$Owner = $null, [scriptb
     $pName.Visible = $false
     [void](New-Label $pName $(if ($script:Lang -eq 'en') { 'Quick Presets:' } else { '常用模板预设：' }) (Dpx 18) (Dpx 20) (Dpx 140) (Dpx 22) -FontSize 9 -Color $script:Theme.Muted)
     $cmbTplPreset = New-Object CSGO2CS2App.ModernComboBox
-    $cmbTplPreset.Location = New-Object Drawing.Point((Dpx 164), (Dpx 18))
-    $cmbTplPreset.Size = New-Object Drawing.Size((Dpx 496), (Dpx 28))
+    $cmbTplPreset.Location = New-Object Drawing.Point((Dpx 164), (Dpx 16))
+    $cmbTplPreset.Size = New-Object Drawing.Size((Dpx 496), (Dpx 32))
+    $cmbTplPreset.ItemHeight = Dpx 26
     $cmbTplPreset.BackColor = $script:Theme.Input; $cmbTplPreset.ForeColor = $script:Theme.Text
     $tplPresets = @('csgo2cs2_{demo}_r{round}', '{player}_{map}_R{round}_{kills}K{clip}', '{map}_R{round}_{player}_{demo}{clip}')
     foreach ($tp in $tplPresets) { [void]$cmbTplPreset.Items.Add($tp) }
@@ -2546,49 +2955,76 @@ Load-AppSettings
 $form = New-Object Windows.Forms.Form
 $form.Text = "CS:GO → CS2 Demo Converter  v$($script:AppVersion)"
 if ($null -ne $script:AppIcon) { $form.Icon = $script:AppIcon }
-$form.ClientSize = New-Object Drawing.Size((Dpx 1020), (Dpx 742))
-$form.MinimumSize = New-Object Drawing.Size((Dpx 960), (Dpx 680))
+$form.ClientSize = New-Object Drawing.Size((Dpx 1140), (Dpx 760))
+$form.MinimumSize = New-Object Drawing.Size((Dpx 1040), (Dpx 680))
 $form.StartPosition = [Windows.Forms.FormStartPosition]::CenterScreen
 $form.AllowDrop = $true
 $form.Font = New-Object Drawing.Font('Microsoft YaHei UI', 9)
 $form.BackColor = $script:Theme.Background
 $form.ForeColor = $script:Theme.Text
-if ($ValidateUi) { $form.Opacity = 0; $form.ShowInTaskbar = $false }
+if ($ValidateUi) {
+    if (-not [string]::IsNullOrWhiteSpace($UiSnapshotPath)) {
+        $form.StartPosition = [Windows.Forms.FormStartPosition]::Manual
+        $form.Location = New-Object Drawing.Point(0, 0)
+        $form.Opacity = 1.0
+        $form.ShowInTaskbar = $false
+    } else {
+        $form.Opacity = 0
+        $form.ShowInTaskbar = $false
+    }
+}
 
-# Header Bar
-$header = New-Panel $form 0 0 (Dpx 1020) (Dpx 56) $script:Theme.Header $script:Theme.HeaderBorder
-$header.CornerRadius = 1
+# Header Bar (64px)
+$header = New-Panel $form 0 0 (Dpx 1140) (Dpx 64) $script:Theme.Header $script:Theme.HeaderBorder
+$header.BarDockEdge = 1
 $header.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
 $titleX = Dpx 20
-if ($null -ne $script:AppIcon) {
+$logoRenderImg = if ($null -ne $script:AppLogoImage) { $script:AppLogoImage } elseif ($null -ne $script:AppIcon) { $script:AppIcon.ToBitmap() } else { $null }
+if ($null -ne $logoRenderImg) {
     $picLogo = New-Object Windows.Forms.PictureBox
-    $picLogo.Location = New-Object Drawing.Point((Dpx 16), (Dpx 11))
-    $picLogo.Size = New-Object Drawing.Size((Dpx 34), (Dpx 34))
-    $picLogo.SizeMode = [Windows.Forms.PictureBoxSizeMode]::Zoom
+    $picLogo.Location = New-Object Drawing.Point((Dpx 20), (Dpx 13))
+    $picLogo.Size = New-Object Drawing.Size((Dpx 38), (Dpx 38))
     $picLogo.BackColor = [Drawing.Color]::Transparent
-    try { $picLogo.Image = $script:AppIcon.ToBitmap() } catch {}
+    $picLogo.Add_Paint({
+        param($s, $pe)
+        if ($null -eq $logoRenderImg) { return }
+        $pe.Graphics.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $pe.Graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $pe.Graphics.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+        $pe.Graphics.DrawImage($logoRenderImg, (New-Object Drawing.Rectangle(0, 0, $s.Width, $s.Height)))
+    }.GetNewClosure())
     $header.Controls.Add($picLogo)
-    $titleX = Dpx 58
+    $titleX = Dpx 68
 }
-$lblHeaderTitle = New-Label $header "CS:GO → CS2 Demo Converter  v$($script:AppVersion)" $titleX (Dpx 8) (Dpx 380) (Dpx 22) -FontSize 11.25 -Style ([Drawing.FontStyle]::Bold)
-$lblHeaderSub   = New-Label $header (T 'AppSub') $titleX (Dpx 30) (Dpx 430) (Dpx 18) -FontSize 8 -Color $script:Theme.Muted
+$lblHeaderTitle = New-Label $header 'CS:GO → CS2 Demo Converter' $titleX (Dpx 11) (Dpx 278) (Dpx 24) -FontSize 11.25 -Style ([Drawing.FontStyle]::Bold)
+$versionPill = New-Panel $header ($titleX + (Dpx 282)) (Dpx 13) (Dpx 50) (Dpx 20) $script:Theme.IndigoPillBg $script:Theme.IndigoPillBorder
+$versionPill.CornerRadius = 6
+[void]$script:SectionBadgePanels.Add($versionPill)
+$lblVersionPill = New-Label $versionPill "v$($script:AppVersion)" 0 0 (Dpx 50) (Dpx 20) -FontSize 7.75 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.IndigoPillFg
+$lblVersionPill.TextAlign = [Drawing.ContentAlignment]::MiddleCenter
+[void]$script:SectionBadgeLabels.Add($lblVersionPill)
+$lblHeaderSub   = New-Label $header (T 'AppSub') $titleX (Dpx 35) (Dpx 480) (Dpx 18) -FontSize 8.25 -Color $script:Theme.Muted
 
-$btnCs2Path  = New-Button $header (T 'Cs2Ready')   (Dpx 496) (Dpx 13) (Dpx 112) (Dpx 30)
-$btnEnvSetup = New-Button $header (T 'EnvReady')   (Dpx 616) (Dpx 13) (Dpx 164) (Dpx 30)
-$btnToolbox  = New-Button $header (T 'Toolbox')    (Dpx 788) (Dpx 13) (Dpx 78)  (Dpx 30)
-$btnTheme    = New-Button $header $(if ($script:ThemeMode -eq 'dark') { T 'ThemeLight' } else { T 'ThemeDark' }) (Dpx 874) (Dpx 13) (Dpx 76) (Dpx 30)
-$btnLang     = New-Button $header (T 'LangSwitch') (Dpx 958) (Dpx 13) (Dpx 46)  (Dpx 30)
+$btnCs2Path  = New-Button $header (T 'Cs2Ready')   (Dpx 614) (Dpx 17) (Dpx 116) (Dpx 30)
+$btnEnvSetup = New-Button $header (T 'EnvReady')   (Dpx 738) (Dpx 17) (Dpx 126) (Dpx 30)
+$btnToolbox  = New-Button $header (T 'Toolbox')    (Dpx 878) (Dpx 17) (Dpx 84)  (Dpx 30)
+$btnTheme    = New-Button $header $(if ($script:ThemeMode -eq 'dark') { T 'ThemeLight' } else { T 'ThemeDark' }) (Dpx 970) (Dpx 17) (Dpx 88) (Dpx 30)
+$btnLang     = New-Button $header (T 'LangSwitch') (Dpx 1066) (Dpx 17) (Dpx 54) (Dpx 30)
 foreach ($hb in @($btnCs2Path, $btnEnvSetup, $btnToolbox, $btnTheme, $btnLang)) {
+    $hb.Pill = $true
     $hb.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
 }
 
 # Top Prominent TrueView Reminder Strip
-$tvBanner = New-Panel $form (Dpx 16) (Dpx 66) (Dpx 988) (Dpx 40) $script:Theme.WarnBg $script:Theme.WarnBorder
+$tvBanner = New-Panel $form (Dpx 20) (Dpx 74) (Dpx 1100) (Dpx 36) $script:Theme.WarnBg $script:Theme.WarnBorder
+$tvBanner.CornerRadius = 10
 $tvBanner.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
-$tvAccentBar = New-Panel $tvBanner (Dpx 8) (Dpx 8) (Dpx 4) (Dpx 24) $script:Theme.WarnDot $script:Theme.WarnDot
-$lblTvBanner = New-Label $tvBanner (T 'TvBanner') (Dpx 20) (Dpx 9) (Dpx 760) (Dpx 22) -FontSize 8.75 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.WarnFg
+$tvAccentBar = New-Panel $tvBanner (Dpx 12) (Dpx 14) (Dpx 8) (Dpx 8) $script:Theme.WarnDot $script:Theme.WarnDot
+$tvAccentBar.CornerRadius = 4
+$lblTvBanner = New-Label $tvBanner (T 'TvBanner') (Dpx 28) (Dpx 7) (Dpx 918) (Dpx 22) -FontSize 8.75 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.WarnFg
 $lblTvBanner.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
-$btnCopyPredict = New-Button $tvBanner (T 'CopyPredict') (Dpx 792) (Dpx 6) (Dpx 184) (Dpx 28)
+$btnCopyPredict = New-Button $tvBanner (T 'CopyPredict') (Dpx 960) (Dpx 4) (Dpx 128) (Dpx 28)
+$btnCopyPredict.Pill = $true
 $btnCopyPredict.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
 $script:CopyPredictTimer = New-Object Windows.Forms.Timer
 $script:CopyPredictTimer.Interval = 2200
@@ -2598,38 +3034,44 @@ $script:CopyPredictTimer.Add_Tick({
     $btnCopyPredict.StatusTone = 0
 })
 
-# Left Column Cards (X=16, W=454)
-$cardDemo = New-Panel $form (Dpx 16) (Dpx 116) (Dpx 454) (Dpx 128) -Card
-$lblSec01 = Add-SectionHeader $cardDemo '01' (T 'Sec01') (Dpx 14) (Dpx 10) (Dpx 426)
-$demoBox = New-InputBox $cardDemo (Dpx 14) (Dpx 34) (Dpx 426) (Dpx 28) 9
-$txtDemo = $demoBox.TextBox
-$btnBrowseDemo  = New-Button $cardDemo (T 'BrowseDem') (Dpx 14)  (Dpx 68) (Dpx 104) (Dpx 28)
-$btnRecentDemos = New-Button $cardDemo (T 'Recent')    (Dpx 124) (Dpx 68) (Dpx 76)  (Dpx 28)
-$btnParseDemo   = New-Button $cardDemo (T 'ParseDem')  (Dpx 206) (Dpx 68) (Dpx 104) (Dpx 28) $true
-$lblDropHint    = New-Label  $cardDemo (T 'DropHint')  (Dpx 316) (Dpx 71) (Dpx 124) (Dpx 22) -FontSize 8.25 -Color $script:Theme.Muted
+# Left Column Cards (X=20, W=438)
+$cardDemo = New-Panel $form (Dpx 20) (Dpx 122) (Dpx 438) (Dpx 140) -Card -Elevated
+$cardDemo.CornerRadius = 12
+$lblSec01 = Add-SectionHeader $cardDemo '01' (T 'Sec01') (Dpx 16) (Dpx 12) (Dpx 286)
+$lblDropHint = New-Label $cardDemo (T 'DropHint') (Dpx 310) (Dpx 11) (Dpx 112) (Dpx 20) -FontSize 8.25 -Color $script:Theme.Muted
 $lblDropHint.TextAlign = [Drawing.ContentAlignment]::MiddleRight
-$lblDemoMeta    = New-Label  $cardDemo (T 'MetaEmpty') (Dpx 14)  (Dpx 101) (Dpx 426) (Dpx 20) -FontSize 8.25 -Color $script:Theme.Muted
+$demoBox = New-InputBox $cardDemo (Dpx 16) (Dpx 40) (Dpx 406) (Dpx 32) 9
+$demoBox.Panel.CornerRadius = 7
+$txtDemo = $demoBox.TextBox
+$btnBrowseDemo  = New-Button $cardDemo (T 'BrowseDem') (Dpx 16)  (Dpx 80) (Dpx 118) (Dpx 30)
+$btnRecentDemos = New-Button $cardDemo (T 'Recent')    (Dpx 142) (Dpx 80) (Dpx 76)  (Dpx 30)
+$btnParseDemo   = New-Button $cardDemo (T 'ParseDem')  (Dpx 226) (Dpx 80) (Dpx 196) (Dpx 30) $true
+$lblDemoMeta    = New-Label  $cardDemo (T 'MetaEmpty') (Dpx 16)  (Dpx 115) (Dpx 406) (Dpx 20) -FontSize 8.25 -Color $script:Theme.Muted
 $recentMenu = New-Object Windows.Forms.ContextMenuStrip
 
-$cardMap = New-Panel $form (Dpx 16) (Dpx 254) (Dpx 454) (Dpx 276) -Card
-$lblSec02 = Add-SectionHeader $cardMap '02' (T 'Sec02') (Dpx 14) (Dpx 10) (Dpx 426)
-$lblTargetMapTitle = New-Label $cardMap (T 'TargetMapLbl') (Dpx 14) (Dpx 36) (Dpx 108) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
+$cardMap = New-Panel $form (Dpx 20) (Dpx 274) (Dpx 438) (Dpx 256) -Card -Elevated
+$cardMap.CornerRadius = 12
+$lblSec02 = Add-SectionHeader $cardMap '02' (T 'Sec02') (Dpx 16) (Dpx 12) (Dpx 406)
+$lblTargetMapTitle = New-Label $cardMap (T 'TargetMapLbl') (Dpx 16) (Dpx 45) (Dpx 84) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
 $cmbTargetMap = New-Object CSGO2CS2App.ModernComboBox
-$cmbTargetMap.Location = New-Object Drawing.Point((Dpx 124), (Dpx 34))
-$cmbTargetMap.Size = New-Object Drawing.Size((Dpx 316), (Dpx 26))
+$cmbTargetMap.Location = New-Object Drawing.Point((Dpx 104), (Dpx 40))
+$cmbTargetMap.Size = New-Object Drawing.Size((Dpx 318), (Dpx 32))
+$cmbTargetMap.ItemHeight = Dpx 26
 $cmbTargetMap.BackColor = $script:Theme.Input; $cmbTargetMap.ForeColor = $script:Theme.Text
 $cmbTargetMap.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8.75)
 $cardMap.Controls.Add($cmbTargetMap)
 [void]$script:ThemedComboBoxes.Add($cmbTargetMap)
 
-$lblCustomMapTitle = New-Label $cardMap (T 'CustomMapLbl') (Dpx 14) (Dpx 68) (Dpx 108) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
-$targetMapBox = New-InputBox $cardMap (Dpx 124) (Dpx 66) (Dpx 316) (Dpx 26) 8.75
+$lblCustomMapTitle = New-Label $cardMap (T 'CustomMapLbl') (Dpx 16) (Dpx 83) (Dpx 84) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
+$targetMapBox = New-InputBox $cardMap (Dpx 104) (Dpx 78) (Dpx 318) (Dpx 30) 8.75
+$targetMapBox.Panel.CornerRadius = 7
 $txtTargetMap = $targetMapBox.TextBox
 
-$lblSmokeModeTitle = New-Label $cardMap (T 'SmokeModeLbl') (Dpx 14) (Dpx 100) (Dpx 108) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
+$lblSmokeModeTitle = New-Label $cardMap (T 'SmokeModeLbl') (Dpx 16) (Dpx 119) (Dpx 84) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
 $cmbSmokeMode = New-Object CSGO2CS2App.ModernComboBox
-$cmbSmokeMode.Location = New-Object Drawing.Point((Dpx 124), (Dpx 98))
-$cmbSmokeMode.Size = New-Object Drawing.Size((Dpx 316), (Dpx 26))
+$cmbSmokeMode.Location = New-Object Drawing.Point((Dpx 104), (Dpx 114))
+$cmbSmokeMode.Size = New-Object Drawing.Size((Dpx 318), (Dpx 32))
+$cmbSmokeMode.ItemHeight = Dpx 26
 $cmbSmokeMode.BackColor = $script:Theme.Input; $cmbSmokeMode.ForeColor = $script:Theme.Text
 $cmbSmokeMode.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8.75)
 foreach ($smTxt in @((T 'SmokeOpt0'), (T 'SmokeOpt1'), (T 'SmokeOpt2'))) { [void]$cmbSmokeMode.Items.Add($smTxt) }
@@ -2637,158 +3079,162 @@ $cmbSmokeMode.SelectedIndex = 0
 $cardMap.Controls.Add($cmbSmokeMode)
 [void]$script:ThemedComboBoxes.Add($cmbSmokeMode)
 
-$lblMapReadyStatus = New-Label $cardMap (T 'MapEmptyStatus') (Dpx 14) (Dpx 128) (Dpx 426) (Dpx 20) -FontSize 8.25 -Color $script:Theme.Muted
-
 # Inline Prominent Missing-Map Warning Panel inside Card 02
-$mapWarnBanner = New-Panel $cardMap (Dpx 12) (Dpx 154) (Dpx 430) (Dpx 110) $script:Theme.DangerBg $script:Theme.DangerBorder
+$mapWarnBanner = New-Panel $cardMap (Dpx 16) (Dpx 154) (Dpx 406) (Dpx 88) $script:Theme.DangerBg $script:Theme.DangerBorder
+$mapWarnBanner.CornerRadius = 10
 $mapWarnBanner.Visible = $false
-$mapWarnAccentBar = New-Panel $mapWarnBanner (Dpx 8) (Dpx 10) (Dpx 4) (Dpx 90) $script:Theme.DangerDot $script:Theme.DangerDot
-$lblWarnTitle = New-Label $mapWarnBanner '' (Dpx 20) (Dpx 8) (Dpx 402) (Dpx 20) -FontSize 9 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.DangerFg
-$lblWarnDesc  = New-Label $mapWarnBanner '' (Dpx 20) (Dpx 28) (Dpx 402) (Dpx 36) -FontSize 8.25 -Color $script:Theme.Text -Wrap
-$btnWarnWs      = New-Button $mapWarnBanner (T 'GoWs')         (Dpx 20)  (Dpx 72) (Dpx 168) (Dpx 28) $true
-$btnWarnOff     = New-Button $mapWarnBanner ''                 (Dpx 194) (Dpx 72) (Dpx 148) (Dpx 28) $false
-$btnWarnRefresh = New-Button $mapWarnBanner (T 'RefreshShort') (Dpx 348) (Dpx 72) (Dpx 72)  (Dpx 28) $false
+$mapWarnAccentBar = New-Panel $mapWarnBanner (Dpx 10) (Dpx 12) (Dpx 3) (Dpx 64) $script:Theme.DangerDot $script:Theme.DangerDot
+$mapWarnAccentBar.CornerRadius = 2
+$lblWarnTitle = New-Label $mapWarnBanner '' (Dpx 20) (Dpx 8) (Dpx 376) (Dpx 18) -FontSize 8.75 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.DangerFg
+$lblWarnDesc  = New-Label $mapWarnBanner '' (Dpx 20) (Dpx 27) (Dpx 376) (Dpx 22) -FontSize 8.25 -Color $script:Theme.Text -Wrap
+$btnWarnWs      = New-Button $mapWarnBanner (T 'GoWs')         (Dpx 20)  (Dpx 53) (Dpx 168) (Dpx 26) $true
+$btnWarnOff     = New-Button $mapWarnBanner ''                 (Dpx 194) (Dpx 53) (Dpx 134) (Dpx 26) $false
+$btnWarnRefresh = New-Button $mapWarnBanner (T 'RefreshShort') (Dpx 334) (Dpx 53) (Dpx 62)  (Dpx 26) $false
 
-# Companion Ready / Empty State Card inside Card 02
-$mapReadyCard = New-Panel $cardMap (Dpx 12) (Dpx 154) (Dpx 430) (Dpx 110) $script:Theme.Input $script:Theme.Border
-$mapReadyAccentBar = New-Panel $mapReadyCard (Dpx 8) (Dpx 10) (Dpx 4) (Dpx 90) $script:Theme.Accent $script:Theme.Accent
-$lblReadyTitle = New-Label $mapReadyCard '' (Dpx 20) (Dpx 8) (Dpx 402) (Dpx 20) -FontSize 9 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.Text
-$lblReadyDesc  = New-Label $mapReadyCard '' (Dpx 20) (Dpx 30) (Dpx 402) (Dpx 40) -FontSize 8.25 -Color $script:Theme.Muted -Wrap
-$btnReadyWs      = New-Button $mapReadyCard (T 'OpenWs')      (Dpx 20)  (Dpx 74) (Dpx 146) (Dpx 26) $false
-$btnReadyRefresh = New-Button $mapReadyCard (T 'RefreshMaps') (Dpx 174) (Dpx 74) (Dpx 120) (Dpx 26) $false
+# Unified Ready / Empty Map State Card inside Card 02 (no duplicate status row)
+$mapReadyCard = New-Panel $cardMap (Dpx 16) (Dpx 154) (Dpx 406) (Dpx 88) $script:Theme.Input $script:Theme.Border
+$mapReadyCard.CornerRadius = 10
+$lblReadyTitle = New-Label $mapReadyCard '' (Dpx 14) (Dpx 10) (Dpx 378) (Dpx 20) -FontSize 8.75 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.Text
+$lblReadyDesc  = New-Label $mapReadyCard '' (Dpx 14) (Dpx 31) (Dpx 378) (Dpx 44) -FontSize 8.25 -Color $script:Theme.Muted -Wrap
+$btnReadyWs      = New-Button $mapReadyCard (T 'OpenWs')      (Dpx 14)  (Dpx 55) (Dpx 126) (Dpx 24) $false
+$btnReadyRefresh = New-Button $mapReadyCard (T 'RefreshMaps') (Dpx 148) (Dpx 55) (Dpx 94)  (Dpx 24) $false
+$btnReadyWs.Pill = $true; $btnReadyRefresh.Pill = $true
 
 # Card 03 Avatar & Output Settings
-$cardExportCfg = New-Panel $form (Dpx 16) (Dpx 540) (Dpx 454) (Dpx 186) -Card
+$cardExportCfg = New-Panel $form (Dpx 20) (Dpx 542) (Dpx 438) (Dpx 168) -Card -Elevated
+$cardExportCfg.CornerRadius = 12
 $cardExportCfg.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left
-$lblSec03 = Add-SectionHeader $cardExportCfg '03' (T 'Sec03') (Dpx 14) (Dpx 10) (Dpx 296)
-$lblVacBadge = New-Label $cardExportCfg (T 'VacClean') (Dpx 312) (Dpx 10) (Dpx 128) (Dpx 20) -FontSize 8.25 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.SuccessFg
+$lblSec03 = Add-SectionHeader $cardExportCfg '03' (T 'Sec03') (Dpx 16) (Dpx 12) (Dpx 276)
+$lblVacBadge = New-Label $cardExportCfg (T 'VacClean') (Dpx 298) (Dpx 12) (Dpx 124) (Dpx 20) -FontSize 8.25 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.SuccessFg
 $lblVacBadge.TextAlign = [Drawing.ContentAlignment]::MiddleRight
 
-$btnAvatars    = New-Button $cardExportCfg (T 'AvatarsBtn') (Dpx 14) (Dpx 38) (Dpx 130) (Dpx 28)
-$lblAvatarInfo = New-Label  $cardExportCfg (T 'AvatarEmpty') (Dpx 152) (Dpx 41) (Dpx 288) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
+$btnAvatars    = New-Button $cardExportCfg (T 'AvatarsBtn') (Dpx 16) (Dpx 42) (Dpx 130) (Dpx 30)
+$lblAvatarInfo = New-Label  $cardExportCfg (T 'AvatarEmpty') (Dpx 156) (Dpx 45) (Dpx 266) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
 
-$lblOutDirTitle = New-Label $cardExportCfg (T 'OutDirLbl') (Dpx 14) (Dpx 76) (Dpx 72) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
-$outDirBox = New-InputBox $cardExportCfg (Dpx 88) (Dpx 74) (Dpx 204) (Dpx 28) 8.5
+$lblOutDirTitle = New-Label $cardExportCfg (T 'OutDirLbl') (Dpx 16) (Dpx 84) (Dpx 66) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
+$outDirBox = New-InputBox $cardExportCfg (Dpx 86) (Dpx 80) (Dpx 206) (Dpx 30) 8.5
+$outDirBox.Panel.CornerRadius = 7
 $txtOutputDir = $outDirBox.TextBox
 $txtOutputDir.Text = [string]$script:Settings.outputDir
 $script:UiToolTip.SetToolTip($txtOutputDir, $txtOutputDir.Text)
-$btnPickOutDir = New-Button $cardExportCfg (T 'ChangeBtn') (Dpx 298) (Dpx 74) (Dpx 68) (Dpx 28)
-$btnOpenOutDir = New-Button $cardExportCfg (T 'OpenBtn')   (Dpx 372) (Dpx 74) (Dpx 68) (Dpx 28)
+$btnPickOutDir = New-Button $cardExportCfg (T 'ChangeBtn') (Dpx 298) (Dpx 80) (Dpx 60) (Dpx 30)
+$btnOpenOutDir = New-Button $cardExportCfg (T 'OpenBtn')   (Dpx 364) (Dpx 80) (Dpx 58) (Dpx 30)
 
-$chkOverwrite = New-Object Windows.Forms.CheckBox
+$chkOverwrite = New-Object CSGO2CS2App.ModernCheckBox
 $chkOverwrite.Text = T 'ChkOverwrite'
-$chkOverwrite.Checked = $true; $chkOverwrite.Location = New-Object Drawing.Point((Dpx 14), (Dpx 112)); $chkOverwrite.Size = New-Object Drawing.Size((Dpx 426), (Dpx 22))
-$chkOverwrite.BackColor = $script:Theme.Card; $chkOverwrite.ForeColor = $script:Theme.Text
+$chkOverwrite.Checked = $true; $chkOverwrite.Location = New-Object Drawing.Point((Dpx 16), (Dpx 115)); $chkOverwrite.Size = New-Object Drawing.Size((Dpx 406), (Dpx 22))
+$chkOverwrite.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8.75)
 $cardExportCfg.Controls.Add($chkOverwrite)
 [void]$script:ThemedCheckBoxes.Add($chkOverwrite)
 
-$chkFetchAvatars = New-Object Windows.Forms.CheckBox
+$chkFetchAvatars = New-Object CSGO2CS2App.ModernCheckBox
 $chkFetchAvatars.Text = T 'ChkFetchAvatars'
-$chkFetchAvatars.Checked = $false; $chkFetchAvatars.Location = New-Object Drawing.Point((Dpx 14), (Dpx 138)); $chkFetchAvatars.Size = New-Object Drawing.Size((Dpx 426), (Dpx 22))
-$chkFetchAvatars.BackColor = $script:Theme.Card; $chkFetchAvatars.ForeColor = $script:Theme.Text
+$chkFetchAvatars.Checked = $false; $chkFetchAvatars.Location = New-Object Drawing.Point((Dpx 16), (Dpx 138)); $chkFetchAvatars.Size = New-Object Drawing.Size((Dpx 406), (Dpx 22))
+$chkFetchAvatars.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8.75)
 $cardExportCfg.Controls.Add($chkFetchAvatars)
 [void]$script:ThemedCheckBoxes.Add($chkFetchAvatars)
 
-# Right Column: Round Selection, Multi-Demo Queue, Clip Slicer, Action & Live Log
-$cardRounds = New-Panel $form (Dpx 482) (Dpx 116) (Dpx 522) (Dpx 610) -Card
+# Right Column Hero Card: Round Selection, Multi-Demo Queue, Clip Slicer, Action & Collapsible Log Drawer
+$cardRounds = New-Panel $form (Dpx 474) (Dpx 122) (Dpx 646) (Dpx 586) -Card -Elevated
+$cardRounds.CornerRadius = 12
 $cardRounds.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
-$lblSec04 = Add-SectionHeader $cardRounds '04' (T 'Sec04') (Dpx 14) (Dpx 10) (Dpx 282)
+$lblSec04 = Add-SectionHeader $cardRounds '04' (T 'Sec04') (Dpx 18) (Dpx 16) (Dpx 360)
 
-$btnTabRounds = New-Button $cardRounds (T 'TabRounds') (Dpx 310) (Dpx 7) (Dpx 88)  (Dpx 24) $true
-$btnTabQueue  = New-Button $cardRounds (T 'TabQueue' @(0)) (Dpx 404) (Dpx 7) (Dpx 102) (Dpx 24) $false
+$segWrap = New-Panel $cardRounds (Dpx 424) (Dpx 11) (Dpx 204) (Dpx 32) $script:Theme.Input $script:Theme.Border
+$segWrap.CornerRadius = 16
+$segWrap.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
+[void]$script:InputWrapPanels.Add($segWrap)
+
+$btnTabRounds = New-Button $segWrap (T 'TabRounds') (Dpx 3) (Dpx 3) (Dpx 94) (Dpx 26) $true
+$btnTabQueue  = New-Button $segWrap (T 'TabQueue' @(0)) (Dpx 101) (Dpx 3) (Dpx 100) (Dpx 26) $false
+$btnTabRounds.Pill = $true; $btnTabQueue.Pill = $true; $btnTabQueue.Ghost = $true
 $btnTabRounds.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8.25, [Drawing.FontStyle]::Bold)
 $btnTabQueue.Font  = New-Object Drawing.Font('Microsoft YaHei UI', 8.25, [Drawing.FontStyle]::Bold)
-$btnTabRounds.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
-$btnTabQueue.Anchor  = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
 
 # Tab 0 Controls
-$lblFilterPlayer = New-Label $cardRounds (T 'FilterPlayer') (Dpx 14) (Dpx 38) (Dpx 76) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
+$lblFilterPlayer = New-Label $cardRounds (T 'FilterPlayer') (Dpx 18) (Dpx 55) (Dpx 68) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
 $cmbPlayer = New-Object CSGO2CS2App.ModernComboBox
-$cmbPlayer.Location = New-Object Drawing.Point((Dpx 92), (Dpx 36))
-$cmbPlayer.Size = New-Object Drawing.Size((Dpx 182), (Dpx 26))
+$cmbPlayer.Location = New-Object Drawing.Point((Dpx 90), (Dpx 50))
+$cmbPlayer.Size = New-Object Drawing.Size((Dpx 306), (Dpx 32))
+$cmbPlayer.ItemHeight = Dpx 26
 $cmbPlayer.BackColor = $script:Theme.Input; $cmbPlayer.ForeColor = $script:Theme.Text
+$cmbPlayer.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8.75)
 $cmbPlayer.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
 $cardRounds.Controls.Add($cmbPlayer)
 [void]$script:ThemedComboBoxes.Add($cmbPlayer)
 
-$btnPickHl   = New-Button $cardRounds (T 'PickHl')   (Dpx 282) (Dpx 35) (Dpx 84) (Dpx 28)
-$btnPickAll  = New-Button $cardRounds (T 'PickAll')  (Dpx 372) (Dpx 35) (Dpx 64) (Dpx 28)
-$btnPickNone = New-Button $cardRounds (T 'PickNone') (Dpx 442) (Dpx 35) (Dpx 64) (Dpx 28)
+$btnPickHl   = New-Button $cardRounds (T 'PickHl')   (Dpx 404) (Dpx 51) (Dpx 70) (Dpx 30)
+$btnPickAll  = New-Button $cardRounds (T 'PickAll')  (Dpx 482) (Dpx 51) (Dpx 68) (Dpx 30)
+$btnPickNone = New-Button $cardRounds (T 'PickNone') (Dpx 558) (Dpx 51) (Dpx 68) (Dpx 30)
 foreach ($rb in @($btnPickHl, $btnPickAll, $btnPickNone)) { $rb.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right }
 
-$wrapRoundList = New-Panel $cardRounds (Dpx 14) (Dpx 70) (Dpx 492) (Dpx 244) $script:Theme.Input $script:Theme.Border
-$wrapRoundList.CornerRadius = 8
-$wrapRoundList.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
+$wrapRoundList = New-Panel $cardRounds (Dpx 18) (Dpx 92) (Dpx 610) (Dpx 394) $script:Theme.Input $script:Theme.Border
+$wrapRoundList.CornerRadius = 10
 [void]$script:InputWrapPanels.Add($wrapRoundList)
 
 $roundList = New-Object CSGO2CS2App.RoundChecklistBox
 $roundList.Location = New-Object Drawing.Point((Dpx 4), (Dpx 4))
 $roundList.Size = New-Object Drawing.Size(($wrapRoundList.Width - (Dpx 8)), ($wrapRoundList.Height - (Dpx 8)))
-$roundList.ItemHeight = Dpx 30
+$roundList.ItemHeight = Dpx 40
 $roundList.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
 $roundList.BackColor = $script:Theme.Input; $roundList.ForeColor = $script:Theme.Text
 $wrapRoundList.Controls.Add($roundList)
 
 $lblRoundEmpty = New-Object Windows.Forms.Label
 $lblRoundEmpty.Text = T 'RoundEmpty'
-$lblRoundEmpty.Location = New-Object Drawing.Point((Dpx 12), (Dpx 12))
-$lblRoundEmpty.Size = New-Object Drawing.Size(($wrapRoundList.Width - (Dpx 24)), ($wrapRoundList.Height - (Dpx 24)))
+$lblRoundEmpty.Location = New-Object Drawing.Point((Dpx 16), (Dpx 16))
+$lblRoundEmpty.Size = New-Object Drawing.Size(($wrapRoundList.Width - (Dpx 32)), ($wrapRoundList.Height - (Dpx 32)))
 $lblRoundEmpty.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
 $lblRoundEmpty.TextAlign = [Drawing.ContentAlignment]::MiddleCenter
 $lblRoundEmpty.BackColor = $script:Theme.Input; $lblRoundEmpty.ForeColor = $script:Theme.Muted
-$lblRoundEmpty.Font = New-Object Drawing.Font('Microsoft YaHei UI', 9)
+$lblRoundEmpty.Font = New-Object Drawing.Font('Microsoft YaHei UI', 9.25)
 $lblRoundEmpty.Cursor = [Windows.Forms.Cursors]::Hand
 $wrapRoundList.Controls.Add($lblRoundEmpty)
 $lblRoundEmpty.BringToFront()
 
-# Highlight Clip Trim Row (bottom anchored, Tab 0 only)
-$clipBar = New-Panel $cardRounds (Dpx 14) (Dpx 318) (Dpx 492) (Dpx 28) $script:Theme.Card $script:Theme.Card
-$clipBar.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
+# Highlight Clip Trim Row
+$clipBar = New-Panel $cardRounds (Dpx 18) (Dpx 494) (Dpx 610) (Dpx 30) $script:Theme.Card $script:Theme.Card
 [void]$script:CardPanels.Add($clipBar)
 
-$chkClipOnly = New-Object Windows.Forms.CheckBox
+$chkClipOnly = New-Object CSGO2CS2App.ModernCheckBox
 $chkClipOnly.Text = T 'ChkClipOnly'
 $chkClipOnly.Checked = [bool]$script:Settings.clipOnly
-$chkClipOnly.Location = New-Object Drawing.Point(0, (Dpx 3)); $chkClipOnly.Size = New-Object Drawing.Size((Dpx 176), (Dpx 22))
-$chkClipOnly.BackColor = $script:Theme.Card; $chkClipOnly.ForeColor = $script:Theme.Text
+$chkClipOnly.Location = New-Object Drawing.Point(0, (Dpx 4)); $chkClipOnly.Size = New-Object Drawing.Size((Dpx 156), (Dpx 22))
+$chkClipOnly.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8.75)
 $clipBar.Controls.Add($chkClipOnly)
 [void]$script:ThemedCheckBoxes.Add($chkClipOnly)
 $script:UiToolTip.SetToolTip($chkClipOnly, (T 'ClipTip'))
 
-$lblClipPre = New-Label $clipBar (T 'ClipPre') (Dpx 186) (Dpx 3) (Dpx 32) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
+$lblClipPre = New-Label $clipBar (T 'ClipPre') (Dpx 168) (Dpx 4) (Dpx 28) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
 $lblClipPre.TextAlign = [Drawing.ContentAlignment]::MiddleRight
-$numClipPre = New-Object Windows.Forms.NumericUpDown
-$numClipPre.Minimum = 1; $numClipPre.Maximum = 60; $numClipPre.Value = [decimal]$script:Settings.clipPreSec
-$numClipPre.Location = New-Object Drawing.Point((Dpx 222), (Dpx 2)); $numClipPre.Size = New-Object Drawing.Size((Dpx 52), (Dpx 24))
-$numClipPre.BackColor = $script:Theme.Input; $numClipPre.ForeColor = $script:Theme.Text
+$numClipPre = New-Object CSGO2CS2App.CompactStepper
+$numClipPre.Minimum = 1; $numClipPre.Maximum = 60; $numClipPre.Suffix = 's'; $numClipPre.Value = [decimal]$script:Settings.clipPreSec
+$numClipPre.Location = New-Object Drawing.Point((Dpx 202), (Dpx 2)); $numClipPre.Size = New-Object Drawing.Size((Dpx 92), (Dpx 26))
+$numClipPre.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8.5, [Drawing.FontStyle]::Bold)
 $clipBar.Controls.Add($numClipPre)
-[void]$script:ThemedInputs.Add($numClipPre)
-$lblClipPreU = New-Label $clipBar 's' (Dpx 276) (Dpx 3) (Dpx 18) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
 
-$lblClipPost = New-Label $clipBar (T 'ClipPost') (Dpx 306) (Dpx 3) (Dpx 36) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
+$lblClipPost = New-Label $clipBar (T 'ClipPost') (Dpx 306) (Dpx 4) (Dpx 28) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
 $lblClipPost.TextAlign = [Drawing.ContentAlignment]::MiddleRight
-$numClipPost = New-Object Windows.Forms.NumericUpDown
-$numClipPost.Minimum = 1; $numClipPost.Maximum = 30; $numClipPost.Value = [decimal]$script:Settings.clipPostSec
-$numClipPost.Location = New-Object Drawing.Point((Dpx 346), (Dpx 2)); $numClipPost.Size = New-Object Drawing.Size((Dpx 52), (Dpx 24))
-$numClipPost.BackColor = $script:Theme.Input; $numClipPost.ForeColor = $script:Theme.Text
+$numClipPost = New-Object CSGO2CS2App.CompactStepper
+$numClipPost.Minimum = 1; $numClipPost.Maximum = 30; $numClipPost.Suffix = 's'; $numClipPost.Value = [decimal]$script:Settings.clipPostSec
+$numClipPost.Location = New-Object Drawing.Point((Dpx 340), (Dpx 2)); $numClipPost.Size = New-Object Drawing.Size((Dpx 92), (Dpx 26))
+$numClipPost.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8.5, [Drawing.FontStyle]::Bold)
 $clipBar.Controls.Add($numClipPost)
-[void]$script:ThemedInputs.Add($numClipPost)
-$lblClipPostU = New-Label $clipBar 's' (Dpx 400) (Dpx 3) (Dpx 18) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
 
 # Tab 1 Controls (Queue Panel)
-$queueToolbar = New-Panel $cardRounds (Dpx 14) (Dpx 35) (Dpx 492) (Dpx 28) $script:Theme.Card $script:Theme.Card
+$queueToolbar = New-Panel $cardRounds (Dpx 18) (Dpx 51) (Dpx 610) (Dpx 30) $script:Theme.Card $script:Theme.Card
 $queueToolbar.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
 $queueToolbar.Visible = $false
 [void]$script:CardPanels.Add($queueToolbar)
-$lblQueueTip = New-Label $queueToolbar 'Same-map queue items share one CS2 instance' 0 (Dpx 3) (Dpx 318) (Dpx 22) -FontSize 8.25 -Color $script:Theme.Muted
-$btnQRemove = New-Button $queueToolbar (T 'QRemove') (Dpx 334) 0 (Dpx 78) (Dpx 26)
-$btnQClear  = New-Button $queueToolbar (T 'QClear')  (Dpx 418) 0 (Dpx 74) (Dpx 26)
+$lblQueueTip = New-Label $queueToolbar (T 'QueueTip') 0 (Dpx 4) (Dpx 430) (Dpx 22) -FontSize 8.25 -Color $script:Theme.Muted
+$lblQueueTip.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
+$btnQRemove = New-Button $queueToolbar (T 'QRemove') (Dpx 444) 0 (Dpx 80) (Dpx 28)
+$btnQClear  = New-Button $queueToolbar (T 'QClear')  (Dpx 530) 0 (Dpx 80) (Dpx 28)
 $btnQRemove.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
 $btnQClear.Anchor  = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
 
-$queuePanel = New-Panel $cardRounds (Dpx 14) (Dpx 70) (Dpx 492) (Dpx 276) $script:Theme.Input $script:Theme.Border
-$queuePanel.CornerRadius = 8
-$queuePanel.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
+$queuePanel = New-Panel $cardRounds (Dpx 18) (Dpx 92) (Dpx 610) (Dpx 430) $script:Theme.Input $script:Theme.Border
+$queuePanel.CornerRadius = 10
 $queuePanel.Visible = $false
 [void]$script:InputWrapPanels.Add($queuePanel)
 
@@ -2807,7 +3253,7 @@ $gridQueue.DefaultCellStyle.BackColor = $script:Theme.Input
 $gridQueue.DefaultCellStyle.ForeColor = $script:Theme.Text
 $gridQueue.DefaultCellStyle.SelectionBackColor = [CSGO2CS2App.ThemePalette]::Selection
 $gridQueue.DefaultCellStyle.SelectionForeColor = $script:Theme.Text
-$gridQueue.ColumnHeadersHeight = Dpx 28; $gridQueue.RowTemplate.Height = Dpx 26
+$gridQueue.ColumnHeadersHeight = Dpx 30; $gridQueue.RowTemplate.Height = Dpx 28
 [void]$gridQueue.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'demo';   HeaderText = (T 'QColDemo');   FillWeight = 24 }))
 [void]$gridQueue.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'round';  HeaderText = (T 'QColRound');  FillWeight = 10 }))
 [void]$gridQueue.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'map';    HeaderText = (T 'QColMap');    FillWeight = 20 }))
@@ -2816,43 +3262,60 @@ $gridQueue.ColumnHeadersHeight = Dpx 28; $gridQueue.RowTemplate.Height = Dpx 26
 [void]$gridQueue.Columns.Add((New-Object Windows.Forms.DataGridViewTextBoxColumn -Property @{ Name = 'status'; HeaderText = (T 'QColStatus'); FillWeight = 12 }))
 $queuePanel.Controls.Add($gridQueue)
 
-# Action Buttons & Progress
-$btnAddQueue = New-Button $cardRounds (T 'AddQueue') (Dpx 14) (Dpx 352) (Dpx 122) (Dpx 36) $false
-$btnAddQueue.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left
+# Primary Action Buttons
+$btnAddQueue = New-Button $cardRounds (T 'AddQueue') (Dpx 18) (Dpx 530) (Dpx 136) (Dpx 40) $false
+$btnConvert  = New-Button $cardRounds (T 'BtnConvertIdle') (Dpx 164) (Dpx 530) (Dpx 464) (Dpx 40) $true
 
-$btnConvert = New-Button $cardRounds (T 'BtnConvertIdle') (Dpx 144) (Dpx 352) (Dpx 362) (Dpx 36) $true
-$btnConvert.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
+# Collapsible Log Drawer inside Card 04 (hidden by default)
+$logDrawerPanel = New-Panel $cardRounds (Dpx 18) (Dpx 420) (Dpx 610) (Dpx 150) $script:Theme.Input $script:Theme.Border
+$logDrawerPanel.CornerRadius = 10
+$logDrawerPanel.Visible = $false
+[void]$script:InputWrapPanels.Add($logDrawerPanel)
 
-$lblProgress = New-Label $cardRounds (T 'ProgReady') (Dpx 14) (Dpx 394) (Dpx 492) (Dpx 18) -FontSize 8.5 -Color $script:Theme.Muted
-$lblProgress.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
-
-$progTrack = New-Panel $cardRounds (Dpx 14) (Dpx 415) (Dpx 492) (Dpx 6) $script:Theme.Input $script:Theme.Border
-$progTrack.CornerRadius = 3
-$progTrack.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
-$progFill = New-Panel $progTrack 0 0 0 $progTrack.Height $script:Theme.Accent $script:Theme.Accent
-$progFill.CornerRadius = 3
-$progFill.Visible = $false
-
-$lblLogTitle = New-Label $cardRounds (T 'LogTitle') (Dpx 14) (Dpx 427) (Dpx 160) (Dpx 18) -FontSize 8.25 -Color $script:Theme.Muted
-$lblLogTitle.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left
-$btnClearLog = New-Button $cardRounds (T 'ClearLog') (Dpx 432) (Dpx 425) (Dpx 74) (Dpx 22) $false
-$btnClearLog.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8)
-$btnClearLog.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Right
-
-$wrapTxtLog = New-Panel $cardRounds (Dpx 14) (Dpx 450) (Dpx 492) (Dpx 148) $script:Theme.Input $script:Theme.Border
-$wrapTxtLog.CornerRadius = 8
-$wrapTxtLog.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
-[void]$script:InputWrapPanels.Add($wrapTxtLog)
+$lblLogTitle = New-Label $logDrawerPanel (T 'LogTitle') (Dpx 12) (Dpx 6) (Dpx 180) (Dpx 20) -FontSize 8.25 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.Muted
+$btnCopyLog = New-Button $logDrawerPanel (T 'CopyLog') (Dpx 418) (Dpx 4) (Dpx 72) (Dpx 22) $false
+$btnClearLog = New-Button $logDrawerPanel (T 'ClearLog') (Dpx 496) (Dpx 4) (Dpx 52) (Dpx 22) $false
+$btnCollapseLog = New-Button $logDrawerPanel '✕' (Dpx 554) (Dpx 4) (Dpx 44) (Dpx 22) $false
+foreach ($lb in @($btnCopyLog, $btnClearLog, $btnCollapseLog)) {
+    $lb.Ghost = $true; $lb.Pill = $true
+    $lb.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8)
+    $lb.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
+}
 
 $txtLog = New-Object Windows.Forms.TextBox
-$txtLog.Location = New-Object Drawing.Point((Dpx 6), (Dpx 6))
-$txtLog.Size = New-Object Drawing.Size(($wrapTxtLog.Width - (Dpx 12)), ($wrapTxtLog.Height - (Dpx 12)))
+$txtLog.Location = New-Object Drawing.Point((Dpx 10), (Dpx 30))
+$txtLog.Size = New-Object Drawing.Size(($logDrawerPanel.Width - (Dpx 20)), ($logDrawerPanel.Height - (Dpx 38)))
 $txtLog.Multiline = $true; $txtLog.ReadOnly = $true; $txtLog.ScrollBars = 'Vertical'; $txtLog.BorderStyle = 'None'
 $txtLog.BackColor = $script:Theme.Input; $txtLog.ForeColor = $script:Theme.Text
 $txtLog.Font = New-Object Drawing.Font('Consolas', 8.5)
 $txtLog.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
-$wrapTxtLog.Controls.Add($txtLog)
+$logDrawerPanel.Controls.Add($txtLog)
 [void]$script:ThemedInputs.Add($txtLog)
+
+# Docked Bottom Status Footer Bar (40px)
+$footerBar = New-Panel $form 0 (Dpx 720) (Dpx 1140) (Dpx 40) $script:Theme.Header $script:Theme.HeaderBorder
+$footerBar.BarDockEdge = 2
+$footerBar.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
+
+$lblProgDot = New-Panel $footerBar (Dpx 22) (Dpx 16) (Dpx 8) (Dpx 8) $script:Theme.SuccessFg $script:Theme.SuccessFg
+$lblProgDot.CornerRadius = 4
+
+$lblProgress = New-Label $footerBar (T 'ProgReady') (Dpx 38) (Dpx 9) (Dpx 610) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
+$lblProgress.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
+
+$progTrackFill = if ($script:ThemeMode -eq 'dark') { [Drawing.Color]::FromArgb(24, 34, 52) } else { [Drawing.Color]::FromArgb(226, 232, 240) }
+$progTrackBdr  = if ($script:ThemeMode -eq 'dark') { [Drawing.Color]::FromArgb(44, 58, 86) } else { [Drawing.Color]::FromArgb(203, 213, 225) }
+$progTrack = New-Panel $footerBar (Dpx 662) (Dpx 16) (Dpx 316) (Dpx 8) $progTrackFill $progTrackBdr
+$progTrack.CornerRadius = 4
+$progTrack.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
+$progFill = New-Panel $progTrack 0 0 0 $progTrack.Height $script:Theme.Accent $script:Theme.Accent
+$progFill.CornerRadius = 4
+$progFill.Visible = $false
+
+$btnToggleLog = New-Button $footerBar (T 'ToggleLogShow') (Dpx 992) (Dpx 6) (Dpx 128) (Dpx 28) $false
+$btnToggleLog.Pill = $true
+$btnToggleLog.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8.25, [Drawing.FontStyle]::Bold)
+$btnToggleLog.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
 
 # ---- App Logic ----
 $script:MapChoiceTokens = New-Object System.Collections.Generic.List[string]
@@ -2941,11 +3404,77 @@ function Update-ConvertButtonLabel {
     }
 }
 
+function Update-RightCardLayout {
+    $W = [int]$cardRounds.ClientSize.Width
+    $H = [int]$cardRounds.ClientSize.Height
+    if ($W -le (Dpx 100) -or $H -le (Dpx 180)) { return }
+    $padX = Dpx 18
+    $contentW = [Math]::Max((Dpx 180), $W - ($padX * 2))
+    $isQ = ($script:RightTab -eq 'queue')
+    $bottomY = $H - (Dpx 16)
+
+    if ($script:LogDrawerOpen) {
+        $drawerH = Dpx 148
+        $drawerY = [Math]::Max((Dpx 240), $bottomY - $drawerH)
+        $logDrawerPanel.Location = New-Object Drawing.Point($padX, $drawerY)
+        $logDrawerPanel.Size = New-Object Drawing.Size($contentW, $drawerH)
+        $logDrawerPanel.Visible = $true
+        $actionY = $drawerY - (Dpx 48)
+    } else {
+        $logDrawerPanel.Visible = $false
+        $actionY = $bottomY - (Dpx 40)
+    }
+
+    $btnH = Dpx 40
+    if ($isQ) {
+        $btnAddQueue.Visible = $false
+        $btnConvert.Location = New-Object Drawing.Point($padX, $actionY)
+        $btnConvert.Size = New-Object Drawing.Size($contentW, $btnH)
+        $listBottom = $actionY - (Dpx 12)
+    } else {
+        $btnAddQueue.Visible = $true
+        $addW = Dpx 136
+        $gap = Dpx 10
+        $btnAddQueue.Location = New-Object Drawing.Point($padX, $actionY)
+        $btnAddQueue.Size = New-Object Drawing.Size($addW, $btnH)
+        $btnConvert.Location = New-Object Drawing.Point(($padX + $addW + $gap), $actionY)
+        $btnConvert.Size = New-Object Drawing.Size(([Math]::Max((Dpx 120), $contentW - $addW - $gap)), $btnH)
+
+        $clipH = Dpx 30
+        $clipY = $actionY - $clipH - (Dpx 8)
+        $clipBar.Location = New-Object Drawing.Point($padX, $clipY)
+        $clipBar.Size = New-Object Drawing.Size($contentW, $clipH)
+        $listBottom = $clipY - (Dpx 8)
+    }
+
+    $listTop = Dpx 92
+    $listH = [Math]::Max((Dpx 96), $listBottom - $listTop)
+    $wrapRoundList.Location = New-Object Drawing.Point($padX, $listTop)
+    $wrapRoundList.Size = New-Object Drawing.Size($contentW, $listH)
+    $queuePanel.Location = New-Object Drawing.Point($padX, $listTop)
+    $queuePanel.Size = New-Object Drawing.Size($contentW, $listH)
+}
+$cardRounds.Add_Resize({ Update-RightCardLayout })
+
+function Set-LogDrawerOpen([bool]$Open) {
+    $script:LogDrawerOpen = $Open
+    $btnToggleLog.Text = if ($Open) { T 'ToggleLogHide' } else { T 'ToggleLogShow' }
+    $btnToggleLog.StatusTone = if ($Open) { 0 } else { 0 }
+    $btnToggleLog.Primary = $Open
+    Update-RightCardLayout
+    if ($Open) {
+        $txtLog.SelectionStart = $txtLog.TextLength
+        $txtLog.ScrollToCaret()
+    }
+}
+
 function Switch-RightPanelTab([string]$Tab) {
     $script:RightTab = if ($Tab -eq 'queue') { 'queue' } else { 'rounds' }
     $isQ = ($script:RightTab -eq 'queue')
     $btnTabRounds.Primary = (-not $isQ)
+    $btnTabRounds.Ghost   = $isQ
     $btnTabQueue.Primary  = $isQ
+    $btnTabQueue.Ghost    = (-not $isQ)
 
     $lblFilterPlayer.Visible = (-not $isQ)
     $cmbPlayer.Visible       = (-not $isQ)
@@ -2958,13 +3487,7 @@ function Switch-RightPanelTab([string]$Tab) {
 
     $queueToolbar.Visible    = $isQ
     $queuePanel.Visible      = $isQ
-    if ($isQ) {
-        $btnConvert.Location = New-Object Drawing.Point((Dpx 14), (Dpx 352))
-        $btnConvert.Size = New-Object Drawing.Size((Dpx 492), (Dpx 36))
-    } else {
-        $btnConvert.Location = New-Object Drawing.Point((Dpx 144), (Dpx 352))
-        $btnConvert.Size = New-Object Drawing.Size(($cardRounds.ClientSize.Width - (Dpx 158)), (Dpx 36))
-    }
+    Update-RightCardLayout
     Update-ConvertButtonLabel
 }
 
@@ -2987,20 +3510,24 @@ function Update-EnvStatusButton {
     $st = Get-Cs2ReplayEnvironmentStatus
     if (-not [string]::IsNullOrWhiteSpace($st.cs2ExePath)) {
         $btnCs2Path.Text = T 'Cs2Ready'
-        $btnCs2Path.StatusTone = 1
+        $btnCs2Path.StatusTone = 0
+        $btnCs2Path.DotColor = $script:Theme.SuccessFg
         $script:UiToolTip.SetToolTip($btnCs2Path, (T 'Cs2TipReady' @($st.cs2ExePath)))
     } else {
         $btnCs2Path.Text = T 'Cs2Missing'
         $btnCs2Path.StatusTone = 2
+        $btnCs2Path.DotColor = $script:Theme.DangerDot
         $script:UiToolTip.SetToolTip($btnCs2Path, (T 'Cs2TipMissing'))
     }
     if ($st.allReady) {
         $btnEnvSetup.Text = T 'EnvReady'
-        $btnEnvSetup.StatusTone = 1
+        $btnEnvSetup.StatusTone = 0
+        $btnEnvSetup.DotColor = $script:Theme.SuccessFg
         $script:UiToolTip.SetToolTip($btnEnvSetup, (T 'EnvTipReady'))
     } else {
         $btnEnvSetup.Text = T 'EnvMissing' @($st.missingComponents.Count)
         $btnEnvSetup.StatusTone = 2
+        $btnEnvSetup.DotColor = $script:Theme.DangerDot
         $script:UiToolTip.SetToolTip($btnEnvSetup, (T 'EnvTipMissing' @($st.missingComponents -join ', ')))
     }
     Refresh-VacBadge $st
@@ -3026,16 +3553,13 @@ function Refresh-MapWarningAndStatus {
         $mapReadyCard.Visible = $true
         $mapReadyCard.FillColor = $script:Theme.Input
         $mapReadyCard.BorderColor = $script:Theme.Border
-        $mapReadyAccentBar.FillColor = $script:Theme.Accent
-        $mapReadyAccentBar.BorderColor = $script:Theme.Accent
         $lblReadyTitle.Text = T 'ReadyIdleTitle'
         $lblReadyTitle.ForeColor = $script:Theme.Text
+        $lblReadyDesc.Height = Dpx 44
         $lblReadyDesc.Text = T 'ReadyIdleDesc'
         $lblReadyDesc.ForeColor = $script:Theme.Muted
         $btnReadyWs.Visible = $false
         $btnReadyRefresh.Visible = $false
-        $lblMapReadyStatus.Text = T 'MapEmptyStatus'
-        $lblMapReadyStatus.ForeColor = $script:Theme.Muted
         return
     }
     $srcMap = if ($script:Parsed.header -and $script:Parsed.header.PSObject.Properties['mapName']) { [string]$script:Parsed.header.mapName } else { '' }
@@ -3046,25 +3570,22 @@ function Refresh-MapWarningAndStatus {
     $script:CurrentMissingCtx = $ctx
 
     if ($ctx.exists) {
-        $lblMapReadyStatus.Text = T 'MapReadyStatus' @($ctx.targetDisplay)
-        $lblMapReadyStatus.ForeColor = $script:Theme.SuccessFg
         $mapWarnBanner.Visible = $false
         $mapReadyCard.Visible = $true
         $mapReadyCard.FillColor = $script:Theme.SuccessBg
         $mapReadyCard.BorderColor = $script:Theme.SuccessBorder
-        $mapReadyAccentBar.FillColor = $script:Theme.SuccessFg
-        $mapReadyAccentBar.BorderColor = $script:Theme.SuccessFg
         $lblReadyTitle.Text = T 'ReadyOkTitle' @($ctx.targetShort)
         $lblReadyTitle.ForeColor = $script:Theme.SuccessFg
         $vpkLeaf = if ($ctx.vpkPath) { Split-Path $ctx.vpkPath -Leaf } else { $ctx.targetMap }
         $eraLine = if ($ctx.eraLabel) { $ctx.eraLabel } else { 'CS2 Local Map' }
-        $lblReadyDesc.Text = T 'ReadyOkDesc' @($eraLine, $vpkLeaf)
+        $eraShort = ($eraLine -replace '[（(][^）)]+[）)]', '').Trim()
+        $lblReadyDesc.Height = Dpx 22
+        $lblReadyDesc.Text = T 'ReadyOkDesc' @($vpkLeaf, $eraShort)
         $lblReadyDesc.ForeColor = $script:Theme.Text
+        $script:UiToolTip.SetToolTip($lblReadyDesc, "$eraLine · $vpkLeaf")
         $btnReadyWs.Visible = (-not [string]::IsNullOrWhiteSpace($ctx.wsId))
         $btnReadyRefresh.Visible = $true
     } else {
-        $lblMapReadyStatus.Text = T 'MapMissStatus' @($ctx.targetDisplay)
-        $lblMapReadyStatus.ForeColor = $script:Theme.DangerFg
         $lblWarnTitle.Text = T 'WarnTitle' @($ctx.targetShort)
         $lblWarnTitle.ForeColor = $script:Theme.DangerFg
         $lblWarnDesc.Text = if ($ctx.officialExists) { T 'WarnDescOff' } elseif ($ctx.officialMap) { T 'WarnDescNeedWs' @($ctx.officialMap) } else { T 'WarnDescNeed' }
@@ -3084,28 +3605,39 @@ function Apply-UiTheme {
 
     $header.FillColor = $script:Theme.Header
     $header.BorderColor = $script:Theme.HeaderBorder
+    $footerBar.FillColor = $script:Theme.Header
+    $footerBar.BorderColor = $script:Theme.HeaderBorder
+    $lblProgDot.FillColor = $script:Theme.SuccessFg; $lblProgDot.BorderColor = $script:Theme.SuccessFg
     $tvBanner.FillColor = $script:Theme.WarnBg
     $tvBanner.BorderColor = $script:Theme.WarnBorder
     $tvAccentBar.FillColor = $script:Theme.WarnDot
     $tvAccentBar.BorderColor = $script:Theme.WarnDot
     $lblTvBanner.ForeColor = $script:Theme.WarnFg
 
+    foreach ($bp in $script:SectionBadgePanels) { $bp.FillColor = $script:Theme.IndigoPillBg; $bp.BorderColor = $script:Theme.IndigoPillBorder }
+    foreach ($bl in $script:SectionBadgeLabels) { $bl.ForeColor = $script:Theme.IndigoPillFg }
     foreach ($p in $script:CardPanels) { $p.FillColor = $script:Theme.Card; $p.BorderColor = $script:Theme.Border }
     foreach ($w in $script:InputWrapPanels) { $w.FillColor = $script:Theme.Input; $w.BorderColor = $script:Theme.Border }
     foreach ($tb in $script:ThemedInputs) { $tb.BackColor = $script:Theme.Input; $tb.ForeColor = $script:Theme.Text }
     foreach ($cmb in $script:ThemedComboBoxes) { $cmb.BackColor = $script:Theme.Input; $cmb.ForeColor = $script:Theme.Text; $cmb.Invalidate() }
-    foreach ($chk in $script:ThemedCheckBoxes) { $chk.BackColor = $script:Theme.Card; $chk.ForeColor = $script:Theme.Text }
+    foreach ($chk in $script:ThemedCheckBoxes) { $chk.Invalidate() }
+    $numClipPre.Invalidate(); $numClipPost.Invalidate()
     foreach ($lbl in $script:PrimaryTextLabels) { $lbl.ForeColor = $script:Theme.Text }
     foreach ($lbl in $script:MutedTextLabels) { $lbl.ForeColor = $script:Theme.Muted }
     foreach ($lbl in $script:AccentStepLabels) { $lbl.ForeColor = $script:Theme.Accent }
 
-    $roundList.BackColor = $script:Theme.Input; $roundList.ForeColor = $script:Theme.Text; $roundList.Invalidate()
+    $isDarkNow = ($script:ThemeMode -eq 'dark')
+    $roundList.BackColor = $script:Theme.Input; $roundList.ForeColor = $script:Theme.Text; $roundList.ApplyScrollChrome(); $roundList.Invalidate()
     $lblRoundEmpty.BackColor = $script:Theme.Input; $lblRoundEmpty.ForeColor = $script:Theme.Muted
     $gridQueue.BackgroundColor = $script:Theme.Input; $gridQueue.GridColor = $script:Theme.GridLine
     $gridQueue.ColumnHeadersDefaultCellStyle.BackColor = $script:Theme.Header; $gridQueue.ColumnHeadersDefaultCellStyle.ForeColor = $script:Theme.Text
     $gridQueue.DefaultCellStyle.BackColor = $script:Theme.Input; $gridQueue.DefaultCellStyle.ForeColor = $script:Theme.Text
     $gridQueue.DefaultCellStyle.SelectionBackColor = [CSGO2CS2App.ThemePalette]::Selection; $gridQueue.DefaultCellStyle.SelectionForeColor = $script:Theme.Text
-    $progTrack.FillColor = $script:Theme.Input; $progTrack.BorderColor = $script:Theme.Border
+    if ($gridQueue.IsHandleCreated) { [CSGO2CS2App.WindowGlass]::ApplyScrollTheme($gridQueue.Handle, $isDarkNow) }
+    if ($txtLog.IsHandleCreated) { [CSGO2CS2App.WindowGlass]::ApplyScrollTheme($txtLog.Handle, $isDarkNow) }
+    $progTrackFill = if ($isDarkNow) { [Drawing.Color]::FromArgb(24, 34, 52) } else { [Drawing.Color]::FromArgb(226, 232, 240) }
+    $progTrackBdr  = if ($isDarkNow) { [Drawing.Color]::FromArgb(44, 58, 86) } else { [Drawing.Color]::FromArgb(203, 213, 225) }
+    $progTrack.FillColor = $progTrackFill; $progTrack.BorderColor = $progTrackBdr
     $progFill.FillColor = $script:Theme.Accent; $progFill.BorderColor = $script:Theme.Accent
 
     $mapWarnBanner.FillColor = $script:Theme.DangerBg
@@ -3199,6 +3731,50 @@ function Populate-PlayerAndRoundLists {
     $cmbPlayer.SelectedIndex = 0
 }
 
+$script:WeaponDisplayMap = @{
+    knife_karambit = 'Karambit'; knife_m9_bayonet = 'M9 Bayonet'; knife_butterfly = 'Butterfly'
+    knife_bayonet = 'Bayonet'; knife_talon = 'Talon'; knife_skeleton = 'Skeleton'
+    knife_stiletto = 'Stiletto'; knife_ursus = 'Ursus'; knife_flip = 'Flip Knife'
+    knife_gut = 'Gut Knife'; knife_falchion = 'Falchion'; knife_bowie = 'Bowie'
+    knife_survival_bowie = 'Bowie'; knife_navaja = 'Navaja'; knife_nomad = 'Nomad'
+    knife_classic = 'Classic Knife'; knife_css = 'Classic Knife'; knife_t = 'Knife'; knife_ct = 'Knife'; knife = 'Knife'
+    m4a1_silencer = 'M4A1-S'; m4a1 = 'M4A4'; ak47 = 'AK-47'; awp = 'AWP'; deagle = 'Deagle'
+    usp_silencer = 'USP-S'; glock = 'Glock'; hkp2000 = 'P2000'; p250 = 'P250'
+    fiveseven = 'Five-SeveN'; tec9 = 'Tec-9'; cz75a = 'CZ75'; elite = 'Dualies'; revolver = 'R8'
+    ssg08 = 'Scout'; scar20 = 'SCAR-20'; g3sg1 = 'G3SG1'; galilar = 'Galil'; famas = 'FAMAS'
+    aug = 'AUG'; sg556 = 'SG 553'; mp9 = 'MP9'; mac10 = 'MAC-10'; mp7 = 'MP7'; mp5sd = 'MP5-SD'
+    ump45 = 'UMP-45'; p90 = 'P90'; bizon = 'PP-Bizon'; nova = 'Nova'; xm1014 = 'XM1014'
+    mag7 = 'MAG-7'; sawedoff = 'Sawed-Off'; m249 = 'M249'; negev = 'Negev'
+    hegrenade = 'HE'; inferno = 'Molotov'; molotov = 'Molotov'; incgrenade = 'Molotov'
+    flashbang = 'Flash'; smokegrenade = 'Smoke'; decoy = 'Decoy'; taser = 'Zeus'
+}
+
+function Format-WeaponDisplayName([string]$Raw) {
+    if ([string]::IsNullOrWhiteSpace($Raw)) { return '?' }
+    $k = ($Raw.Trim() -replace '^weapon_', '').ToLowerInvariant()
+    if ($script:WeaponDisplayMap.ContainsKey($k)) { return $script:WeaponDisplayMap[$k] }
+    if ($k -like 'knife*') { return 'Knife' }
+    return ($k -replace '_', ' ').ToUpperInvariant()
+}
+
+function Get-BestClutchBadge([object[]]$Kills) {
+    $all = @($Kills | Where-Object { $_ -and -not [string]::IsNullOrWhiteSpace([string]$_.clutch) })
+    if ($all.Count -eq 0) { return $null }
+    $won = @($all | Where-Object { [bool]$_.clutchWon })
+    $pool = if ($won.Count -gt 0) { $won } else { $all }
+    $best = $null; $bestN = -1; $bestTick = [int]::MaxValue
+    foreach ($kl in $pool) {
+        $cStr = ([string]$kl.clutch).Trim()
+        $n = 0
+        if ($cStr -match '^1v(\d+)$') { $n = [int]$matches[1] }
+        $t = if ($null -ne $kl.tick) { [int]$kl.tick } else { [int]::MaxValue }
+        if ($n -gt $bestN -or ($n -eq $bestN -and $t -lt $bestTick)) {
+            $best = $kl; $bestN = $n; $bestTick = $t
+        }
+    }
+    return $best
+}
+
 function Refresh-RoundChecklist {
     $prevCheckedRounds = New-Object 'System.Collections.Generic.HashSet[int]'
     for ($ci = 0; $ci -lt $roundList.Items.Count; $ci++) {
@@ -3238,7 +3814,7 @@ function Refresh-RoundChecklist {
         $row = New-Object CSGO2CS2App.RoundRowItem
         $row.RoundNumber = $rn
         $row.Checked = $prevCheckedRounds.Contains($rn)
-        $ks = if ($script:PlayerKillsByRound.ContainsKey($rn)) { @($script:PlayerKillsByRound[$rn].ToArray() | Sort-Object tick) } else { @() }
+        $ks = @(if ($script:PlayerKillsByRound.ContainsKey($rn)) { $script:PlayerKillsByRound[$rn].ToArray() | Sort-Object tick })
         $row.KillCount = $ks.Count
         if ($ks.Count -eq 0) {
             $row.Summary = if ($script:Lang -eq 'en') { 'No recorded kills' } else { '无击杀记录' }
@@ -3252,12 +3828,18 @@ function Refresh-RoundChecklist {
             if ($ks | Where-Object { $_.noscope } | Select-Object -First 1) { [void]$tagList.Add((T 'TagNoScope')) }
             if ($ks | Where-Object { $_.attackerinair } | Select-Object -First 1) { [void]$tagList.Add((T 'TagAir')) }
             if ($ks | Where-Object { $_.thrusmoke } | Select-Object -First 1) { [void]$tagList.Add((T 'TagSmoke')) }
-            $clutchKill = $ks | Where-Object { $_.clutch -and $_.clutchWon } | Select-Object -Last 1
-            if ($null -eq $clutchKill) { $clutchKill = $ks | Where-Object { $_.clutch } | Select-Object -Last 1 }
-            if ($null -ne $clutchKill) { [void]$tagList.Add([string]$clutchKill.clutch) }
             $row.ExtraTags = @($tagList.ToArray())
 
-            $brief = @($ks | Select-Object -First 3 | ForEach-Object { "$(if ($null -eq $selPlayer) { "$($_.killer.name) " })[$($_.weapon)]→$($_.victim.name)" }) -join ', '
+            $clutchKill = Get-BestClutchBadge $ks
+            if ($null -ne $clutchKill) {
+                $row.ClutchTag = [string]$clutchKill.clutch
+                $row.ClutchWon = [bool]$clutchKill.clutchWon
+            }
+
+            $brief = @($ks | Select-Object -First 3 | ForEach-Object {
+                $wName = Format-WeaponDisplayName ([string]$_.weapon)
+                if ($null -eq $selPlayer) { "$($_.killer.name) ($wName) → $($_.victim.name)" } else { "$wName → $($_.victim.name)" }
+            }) -join ' · '
             if ($ks.Count -gt 3) { $brief += ' …' }
             $kWord = if ($script:Lang -eq 'en') { 'K' } else { '杀' }
             $row.Summary = if ([string]::IsNullOrEmpty($row.HighlightTag)) { "$($ks.Count)$kWord · $brief" } else { $brief }
@@ -3272,7 +3854,8 @@ function Refresh-RoundChecklist {
                 if ($kl.attackerinair) { $flags += (T 'TagAir') }
                 if ($kl.thrusmoke) { $flags += (T 'TagSmoke') }
                 $fStr = if ($flags.Count -gt 0) { ' · ' + ($flags -join ' ') } else { '' }
-                [void]$tipLines.Add(('{0,5:N1}s  {1} [{2}{3}] → {4}' -f $dtSec, $kl.killer.name, $kl.weapon, $fStr, $kl.victim.name))
+                $wTip = Format-WeaponDisplayName ([string]$kl.weapon)
+                [void]$tipLines.Add(('{0,5:N1}s  {1} ({2}{3}) → {4}' -f $dtSec, $kl.killer.name, $wTip, $fStr, $kl.victim.name))
             }
             $row.TooltipText = $tipLines -join "`r`n"
         }
@@ -3342,6 +3925,7 @@ function Apply-UiLanguage {
     $lblClipPost.Text = T 'ClipPost'
     $script:UiToolTip.SetToolTip($chkClipOnly, (T 'ClipTip'))
     $btnAddQueue.Text = T 'AddQueue'
+    $lblQueueTip.Text = T 'QueueTip'
     $btnQRemove.Text = T 'QRemove'
     $btnQClear.Text = T 'QClear'
     $gridQueue.Columns['demo'].HeaderText   = T 'QColDemo'
@@ -3351,7 +3935,9 @@ function Apply-UiLanguage {
     $gridQueue.Columns['out'].HeaderText    = T 'QColOut'
     $gridQueue.Columns['status'].HeaderText = T 'QColStatus'
     $lblLogTitle.Text = T 'LogTitle'
+    $btnCopyLog.Text = T 'CopyLog'
     $btnClearLog.Text = T 'ClearLog'
+    $btnToggleLog.Text = if ($script:LogDrawerOpen) { T 'ToggleLogHide' } else { T 'ToggleLogShow' }
     if (-not $script:IsConverting) { $lblProgress.Text = T 'ProgReady' }
 
     if ($null -ne $script:Parsed) {
@@ -3654,7 +4240,7 @@ function Invoke-ConvertAndExport {
             $pct1 = [int][Math]::Round(10 + 35 * ($i / [double][Math]::Max(1, $jobsToRun.Count)))
             Set-ProgressBar $pct1
             $clipNote = if ($j.isClipped) { " [clip $($j.clipStartTick)..$($j.clipEndTick)]" } else { '' }
-            $lblProgress.Text = "Phase 1/2: Exporting $($j.demoName) R$($j.round) ($($i + 1)/$($jobsToRun.Count))$clipNote…"
+            $lblProgress.Text = T 'Phase1Prog' @($j.demoName, $j.round, ($i + 1), $jobsToRun.Count, $clipNote)
             Add-Log "Phase 1/2: $($j.demoName) R$($j.round) -> $($j.targetMap) (smoke=$($j.smokeMode))$clipNote"
             $avatarsDir = Get-Cs2AvatarsDirectory $j.demoPath
             $exArgs = @(
@@ -3681,7 +4267,7 @@ function Invoke-ConvertAndExport {
 
             if ($grpItems.Count -eq 1) {
                 $job = $grpItems[0]
-                $lblProgress.Text = "Phase 2/2: CS2 Dedicated recording $($job.demoName) R$($job.round) on $grpMap…"
+                $lblProgress.Text = T 'Phase2Prog' @($job.demoName, $job.round, $grpMap)
                 Add-Log "Phase 2/2: Recording R$($job.round) ($grpMap) -> $($job.outputDemoPath)"
                 $recRes = Invoke-Cs2ReplayEnvAction 'record-demo' @{
                     DtrPath = $job.dtrPath; DirectorPath = $job.directorPath; OutputDemo = $job.outputDemoPath
@@ -3689,8 +4275,8 @@ function Invoke-ConvertAndExport {
                 } 360 {
                     param($ln, $isErr)
                     if ($ln -match '^\[CSD|\[DTR|GROUND_BAKE|RECORDED_CS2_DEMO=|gameinfo\.gi:|Starting CS2|Error|Exception') { Add-Log "[CS2 R$($job.round)] $ln" }
-                    if ($ln -match '^\[CSD PROBE') { Set-ProgressBar ([Math]::Min(96, $basePct + 12)); $lblProgress.Text = "Phase 2/2: Probing CS2 ground-Z ($grpMap)…" }
-                    elseif ($ln -match '^\[CSD START\]') { Set-ProgressBar ([Math]::Min(96, $basePct + 24)); $lblProgress.Text = "Phase 2/2: Recording R$($job.round)…" }
+                    if ($ln -match '^\[CSD PROBE') { Set-ProgressBar ([Math]::Min(96, $basePct + 12)); $lblProgress.Text = if ($script:Lang -eq 'en') { "Phase 2/2: Probing CS2 ground-Z ($grpMap)…" } else { "第 2/2 阶段：采样 CS2 地面高度 ($grpMap)…" } }
+                    elseif ($ln -match '^\[CSD START\]') { Set-ProgressBar ([Math]::Min(96, $basePct + 24)); $lblProgress.Text = if ($script:Lang -eq 'en') { "Phase 2/2: Recording R$($job.round)…" } else { "第 2/2 阶段：正在录制 R$($job.round)…" } }
                 }
                 if ($recRes.exitCode -ne 0 -or -not (Test-Path -LiteralPath $job.outputDemoPath -PathType Leaf)) {
                     $job.status = 'failed'
@@ -3703,7 +4289,7 @@ function Invoke-ConvertAndExport {
                 $batchSpecPath = Join-Path (Join-Path $script:Root 'tools\cs2-replay-cache\replays') ('batch_' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.json')
                 $specObjs = @($grpItems | ForEach-Object { @{ round = $_.round; dtrPath = $_.dtrPath; directorPath = $_.directorPath; outputDemo = $_.outputDemoPath } })
                 [IO.File]::WriteAllText($batchSpecPath, ($specObjs | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
-                $lblProgress.Text = "Phase 2/2: Batch recording $($grpItems.Count) items on $grpMap…"
+                $lblProgress.Text = T 'Phase2Batch' @($grpItems.Count, $grpMap)
                 Add-Log "Phase 2/2: CS2 Dedicated batch ($($grpItems.Count) items, map=$grpMap)…"
                 $recRes = Invoke-Cs2ReplayEnvAction 'record-batch' @{ BatchSpecPath = $batchSpecPath; Map = $grpMap } (180 + 180 * $grpItems.Count) {
                     param($ln, $isErr)
@@ -3711,7 +4297,7 @@ function Invoke-ConvertAndExport {
                     if ($ln -match '^Batch \((\d+)/(\d+)\): recording round (\d+)') {
                         $bCur = [int]$matches[1]; $bTot = [Math]::Max(1, [int]$matches[2])
                         Set-ProgressBar ([int][Math]::Round($basePct + (94 - $basePct) * (($bCur - 1) / [double]$bTot)))
-                        $lblProgress.Text = "Phase 2/2: Batch $($matches[1])/$($matches[2]) (R$($matches[3]))…"
+                        $lblProgress.Text = if ($script:Lang -eq 'en') { "Phase 2/2: Batch $($matches[1])/$($matches[2]) (R$($matches[3]))…" } else { "第 2/2 阶段：批量 $($matches[1])/$($matches[2]) (R$($matches[3]))…" }
                     }
                 }
                 Remove-Item -LiteralPath $batchSpecPath -Force -ErrorAction SilentlyContinue; $batchSpecPath = ''
@@ -3740,7 +4326,7 @@ function Invoke-ConvertAndExport {
             $errMsg += "`r`n`r`n" + $(if ($script:Lang -eq 'en') {
                 "Tip: If CS2 recently updated, click 'Plugins Ready' -> 'Check & Update Plugins Online' to update Metamod/CounterStrikeSharp."
             } else {
-                '提示：如遇 CS2 刚刚大更新，请点击顶部「插件就绪 / 管理」→「在线检查并更新插件」以适配新版本偏移量。'
+                '提示：如遇 CS2 刚刚大更新，请点击顶部「插件管理」→「在线检查并更新插件」以适配新版本偏移量。'
             })
         }
         Add-Log "Export failed: $errMsg"
@@ -3759,15 +4345,15 @@ function Invoke-ConvertAndExport {
 
     if (-not $wasCancelled -and $producedDemos.Count -gt 0) {
         Set-ProgressBar 100
-        $lblProgress.Text = "Done! Exported $($producedDemos.Count) CS2 DEM(s) (cl_demo_predict 0)"
+        $lblProgress.Text = T 'ProgDone' @($producedDemos.Count)
         Add-Log "✓ Done ($($producedDemos.Count) file(s)). Remember: run cl_demo_predict 0 before watching/recording."
         [void](Show-ExportCompleteDialog $producedDemos.ToArray() $lastOutDir $form)
     } elseif ($wasCancelled) {
         Set-ProgressBar 0
-        $lblProgress.Text = 'Cancelled'
+        $lblProgress.Text = T 'ProgCancelled'
     } else {
         Set-ProgressBar 0
-        $lblProgress.Text = 'Incomplete'
+        $lblProgress.Text = T 'ProgIncomplete'
     }
 }
 
@@ -4031,12 +4617,21 @@ $btnLang.Add_Click({
     Apply-UiLanguage
     Save-AppSettings
 })
+$btnToggleLog.Add_Click({ Set-LogDrawerOpen (-not $script:LogDrawerOpen) })
+$btnCollapseLog.Add_Click({ Set-LogDrawerOpen $false })
+$btnCopyLog.Add_Click({
+    if (-not $ValidateUi -and -not [string]::IsNullOrWhiteSpace($txtLog.Text)) {
+        try { [Windows.Forms.Clipboard]::SetText($txtLog.Text) } catch {}
+    }
+    $btnCopyLog.Text = T 'CopiedLog'
+})
 $btnClearLog.Add_Click({ $txtLog.Clear() })
 $btnConvert.Add_Click({ Invoke-ConvertAndExport })
 
 Update-ClipInputsEnabled
 Update-EnvStatusButton
 Refresh-MapWarningAndStatus
+Update-RightCardLayout
 Update-ConvertButtonLabel
 $initSt = Get-Cs2ReplayEnvironmentStatus
 $cs2LogHint = if (-not [string]::IsNullOrWhiteSpace($initSt.cs2ExePath)) { "CS2 detected: $($initSt.cs2ExePath)" } else { 'cs2.exe not auto-detected' }
@@ -4049,15 +4644,38 @@ if ($ValidateUi) {
     $script:ValidateFailErr = $null
     $form.Add_Shown({
         try {
+            if (-not [string]::IsNullOrWhiteSpace($SnapshotTheme) -and ($SnapshotTheme -in @('light', 'dark'))) {
+                $script:ThemeMode = $SnapshotTheme
+                $script:Theme = Get-UiTheme $script:ThemeMode
+                Sync-Palette
+                Apply-UiTheme
+            }
+            Update-RightCardLayout
             [CSGO2CS2App.WindowGlass]::Apply($form.Handle, ($script:ThemeMode -eq 'dark'))
-            # 0. Verify Icon, Version Title, JS Bundles, Live Theme & Bilingual Toggles
+
+            # 0. Verify Icon, PNG Logo, Version Title, JS Bundles, DPI Controls, Live Theme & Bilingual Toggles
             if ($null -eq $form.Icon) { throw 'Custom application icon failed to load.' }
+            if ($null -eq $script:AppLogoImage) { throw 'PNG app logo failed to load.' }
             if ($form.Text -notmatch [regex]::Escape($script:AppVersion)) { throw "Window title missing version: $($form.Text)" }
+            if ($cmbTargetMap.Height -lt (Dpx 28) -or $cmbPlayer.Height -lt (Dpx 28)) { throw "ComboBox height too small: map=$($cmbTargetMap.Height) player=$($cmbPlayer.Height)" }
             $bParse = Resolve-JsScript 'parse-csgo-demo'
             $bExp   = Resolve-JsScript 'export-csgo-to-dtr'
             if (-not (Test-Path -LiteralPath $bParse) -or -not (Test-Path -LiteralPath $bExp)) { throw 'Resolved JS scripts missing.' }
             if (-not $mapReadyCard.Visible -or $mapWarnBanner.Visible) { throw 'Initial Map Ready Card visibility mismatch.' }
             if (-not $lblRoundEmpty.Visible) { throw 'Round checklist empty overlay must be visible initially.' }
+            if ($logDrawerPanel.Visible) { throw 'Log drawer must be collapsed initially.' }
+
+            # Verify collapsible log drawer toggle
+            $btnToggleLog.PerformClick()
+            if (-not $logDrawerPanel.Visible) { throw 'Log drawer failed to open.' }
+            $btnToggleLog.PerformClick()
+            if ($logDrawerPanel.Visible) { throw 'Log drawer failed to close.' }
+
+            # Verify CompactStepper bounds
+            $origPre = $numClipPre.Value
+            $numClipPre.Value = 999
+            if ($numClipPre.Value -ne $numClipPre.Maximum) { throw "CompactStepper clamp failed: $($numClipPre.Value)" }
+            $numClipPre.Value = $origPre
 
             $origTheme = $script:ThemeMode
             $btnTheme.PerformClick()
@@ -4076,7 +4694,8 @@ if ($ValidateUi) {
                 throw 'TrueView cl_demo_predict 0 reminder banner missing.'
             }
             $btnCopyPredict.PerformClick()
-            if ($btnCopyPredict.Text -notmatch 'cl_demo_predict 0') { throw 'Copy cl_demo_predict 0 button did not respond.' }
+            if (-not ($btnCopyPredict.StatusTone -eq 1)) { throw 'Copy cl_demo_predict 0 button did not respond.' }
+            $btnCopyPredict.Text = T 'CopyPredict'; $btnCopyPredict.StatusTone = 0
 
             # 2. Verify Year-Matched Era Catalog & Output Template
             $eCache = Get-CsgoDemoMapEraInfo 'de_cache' 13541
@@ -4087,12 +4706,55 @@ if ($ValidateUi) {
             $fmtOut = Format-ExportDemoFileName '{player}_{map}_R{round}_{kills}K{clip}' 'C:\x\navi.dem' 22 'de_nuke' 's1mple' 4 $true
             if ($fmtOut -ne 's1mple_de_nuke_R22_4K_clip.dem') { throw "Naming template format mismatch: $fmtOut" }
 
-            # 3. Verify Missing-Map Dialog
+            # 3. Verify Missing-Map Dialog & Avatar/Toolbox/Plugin Dialogs + Capture Clean Snapshot Option
+            if (-not [string]::IsNullOrWhiteSpace($UiSnapshotPath) -and -not [string]::IsNullOrWhiteSpace($SnapshotDemoPath) -and (Test-Path -LiteralPath $SnapshotDemoPath -PathType Leaf)) {
+                $txtDemo.Text = $SnapshotDemoPath
+                Invoke-ParseSelectedDemo $SnapshotDemoPath
+                if (-not [string]::IsNullOrWhiteSpace($SnapshotPlayer)) {
+                    for ($pi = 0; $pi -lt $cmbPlayer.Items.Count; $pi++) {
+                        if ([string]$cmbPlayer.Items[$pi] -match [regex]::Escape($SnapshotPlayer)) {
+                            $cmbPlayer.SelectedIndex = $pi
+                            break
+                        }
+                    }
+                }
+                Refresh-RoundChecklist
+                $targetIdx = -1
+                for ($ri = 0; $ri -lt $roundList.Items.Count; $ri++) {
+                    if ($roundList.Items[$ri].RoundNumber -eq 22) { $targetIdx = $ri; break }
+                }
+                if ($targetIdx -lt 0 -and $roundList.Items.Count -gt 0) { $targetIdx = $roundList.Items.Count - 1 }
+                if ($targetIdx -ge 0) {
+                    $roundList.SetItemChecked($targetIdx, $true)
+                    $roundList.TopIndex = [Math]::Max(0, $targetIdx - 4)
+                    $roundList.SelectedIndex = $targetIdx
+                }
+                Update-RightCardLayout
+                $form.PerformLayout()
+                $form.Invalidate($true)
+                $form.Update()
+                $form.Refresh()
+                [Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 150
+                [Windows.Forms.Application]::DoEvents()
+                $bmpSnap = New-Object Drawing.Bitmap($form.Width, $form.Height)
+                try {
+                    [CSGO2CS2App.WindowGlass]::CaptureWindow($form.Handle, $bmpSnap)
+                    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $UiSnapshotPath) | Out-Null
+                    $bmpSnap.Save($UiSnapshotPath, [Drawing.Imaging.ImageFormat]::Png)
+                } finally {
+                    $bmpSnap.Dispose()
+                    $form.Hide()
+                }
+                $script:ValidateOkMsg = "UI snapshot saved: $UiSnapshotPath (theme=$($script:ThemeMode), rounds=$($roundList.Items.Count))"
+                return
+            }
+
             $mCtxDust = Resolve-Cs2MissingMapActionContext 'workshop:999999999' 'de_dust2' $eDust
             $rWs = Show-Cs2MissingMapWarningDialog $mCtxDust $form { param($d,$h,$b,$bW,$bO,$bC) $bW.PerformClick() }
             if ($rWs.action -ne 'workshop') { throw 'Show-Cs2MissingMapWarningDialog workshop click failed.' }
 
-            # 4. Verify Pure .NET GDI+ Avatar Pipeline (bright, dark->soft_white, dark_invert, split->gray)
+            # 4. Verify Pure .NET GDI+ Avatar Pipeline
             $tmpSrc = Join-Path ([IO.Path]::GetTempPath()) ('cs2av_val_src_' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.png')
             $tmpDst = Join-Path ([IO.Path]::GetTempPath()) ('cs2av_val_dst_' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.png')
             try {
@@ -4146,11 +4808,11 @@ if ($ValidateUi) {
                 } finally { $bSp.Dispose() }
             } finally { Remove-Item -LiteralPath $tmpSrc, $tmpDst -Force -ErrorAction SilentlyContinue }
 
-            # 5. Verify Custom RoundChecklistBox, Highlight Badges, Clip Calc, Queue Workflow, Dialogs & Streaming
+            # 5. Verify Custom RoundChecklistBox (ACE + 1v4 clutch + pretty weapons), Clip Calc, Queue Workflow, Dialogs & Streaming
             $p1 = [pscustomobject]@{ id='76561198034202275'; name='s1mple'; steam64Id='76561198034202275'; teamNumber=3 }
             $p2 = [pscustomobject]@{ id='76561198000000002'; name='Enemy';  steam64Id='76561198000000002'; teamNumber=2 }
             $script:Parsed = [pscustomobject]@{
-                game='csgo'; demoName='mock_cache_2016'; networkProtocol=13541; roundsPlayed=14; tickRate=128
+                game='csgo'; demoName='mock_cache_2016'; networkProtocol=13541; roundsPlayed=22; tickRate=128
                 header=[pscustomobject]@{ mapName='de_nonexistent_map_test' }
                 players=@($p1, $p2)
                 kills=@(
@@ -4158,25 +4820,36 @@ if ($ValidateUi) {
                     [pscustomobject]@{ tick=1400; roundNumber=14; killer=$p1; victim=$p2; weapon='awp'; thrusmoke=$true },
                     [pscustomobject]@{ tick=1600; roundNumber=14; killer=$p1; victim=$p2; weapon='awp' },
                     [pscustomobject]@{ tick=1800; roundNumber=14; killer=$p1; victim=$p2; weapon='awp' },
-                    [pscustomobject]@{ tick=2000; roundNumber=14; killer=$p1; victim=$p2; weapon='awp' }
+                    [pscustomobject]@{ tick=2000; roundNumber=14; killer=$p1; victim=$p2; weapon='awp' },
+                    [pscustomobject]@{ tick=4100; roundNumber=22; killer=$p1; victim=$p2; weapon='knife_karambit'; clutch='1v4'; clutchWon=$true },
+                    [pscustomobject]@{ tick=4250; roundNumber=22; killer=$p1; victim=$p2; weapon='awp'; clutch='1v3'; clutchWon=$true },
+                    [pscustomobject]@{ tick=4400; roundNumber=22; killer=$p1; victim=$p2; weapon='awp'; clutch='1v2'; clutchWon=$true },
+                    [pscustomobject]@{ tick=4600; roundNumber=22; killer=$p1; victim=$p2; weapon='awp'; clutch='1v1'; clutchWon=$true }
                 )
-                rounds=@([pscustomobject]@{ roundNumber=14; startTick=500; freezeEndTick=700; endTick=3200 })
+                rounds=@(
+                    [pscustomobject]@{ roundNumber=14; startTick=500; freezeEndTick=700; endTick=3200 },
+                    [pscustomobject]@{ roundNumber=22; startTick=3800; freezeEndTick=3950; endTick=5200 }
+                )
             }
             Populate-PlayerAndRoundLists; Refresh-RoundChecklist; Sync-TargetMapSelector; Refresh-AvatarSummaryLabel
             if (-not $mapWarnBanner.Visible -or $mapReadyCard.Visible) { throw 'Inline missing-map banner/ready-card mutual exclusion failed.' }
             if ($lblRoundEmpty.Visible) { throw 'Round empty overlay must hide when rounds are loaded.' }
-            if ($roundList.Items.Count -ne 1 -or $roundList.Items[0].HighlightTag -ne 'ACE') { throw 'RoundChecklistBox ACE badge check failed.' }
+            if ($roundList.Items.Count -ne 2 -or $roundList.Items[0].HighlightTag -ne 'ACE') { throw 'RoundChecklistBox ACE badge check failed.' }
+            $r22Item = $roundList.Items[1]
+            if ($r22Item.HighlightTag -ne '4K' -or $r22Item.ClutchTag -ne '1v4' -or (-not $r22Item.ClutchWon) -or ($r22Item.Summary -notmatch 'Karambit') -or ($r22Item.Summary -match 'knife_karambit')) {
+                throw "Clutch 1v4 or pretty weapon check failed: hl=$($r22Item.HighlightTag) clutch=$($r22Item.ClutchTag) won=$($r22Item.ClutchWon) sum=$($r22Item.Summary)"
+            }
 
             $clipRes = Compute-HighlightClipTicks $script:Parsed 14 $p1 3 2
             if ($null -eq $clipRes -or $clipRes.clipStartTick -le 700 -or $clipRes.clipEndTick -ge 3200) { throw 'Compute-HighlightClipTicks range check failed.' }
 
             $btnPickAll.PerformClick()
-            if ($roundList.GetCheckedCount() -ne 1 -or ($btnConvert.Text -notmatch '1')) { throw 'Round checklist select-all or count check failed.' }
+            if ($roundList.GetCheckedCount() -ne 2 -or ($btnConvert.Text -notmatch '2')) { throw 'Round checklist select-all or count check failed.' }
 
             $btnAddQueue.PerformClick()
-            if ($script:ExportQueue.Count -ne 1) { throw 'Add-to-Queue check failed.' }
+            if ($script:ExportQueue.Count -ne 2) { throw 'Add-to-Queue check failed.' }
             $btnTabQueue.PerformClick()
-            if ($script:RightTab -ne 'queue' -or $gridQueue.Rows.Count -ne 1) { throw 'Queue tab switch/grid check failed.' }
+            if ($script:RightTab -ne 'queue' -or $gridQueue.Rows.Count -ne 2) { throw 'Queue tab switch/grid check failed.' }
             $btnQClear.PerformClick()
             if ($script:ExportQueue.Count -ne 0) { throw 'Clear queue failed.' }
             $btnTabRounds.PerformClick()
@@ -4205,7 +4878,7 @@ if ($ValidateUi) {
             $sRes = Invoke-ProcessStreaming 'cmd.exe' @('/c', 'echo STREAM_OK_1&echo STREAM_OK_2') 15 { param($ln, $isErr) [void]$streamLines.Add($ln) }
             if ($sRes.exitCode -ne 0 -or $streamLines.Count -lt 2) { throw "Live streaming check failed: count=$($streamLines.Count)" }
 
-            $script:ValidateOkMsg = "UI validation OK v$($script:AppVersion): rounds=$($roundList.Items.Count) badge=$($roundList.Items[0].HighlightTag) bundle=$(Split-Path $bParse -Leaf) stream=$($streamLines.Count)"
+            $script:ValidateOkMsg = "UI validation OK v$($script:AppVersion): rounds=$($roundList.Items.Count) r14=$($roundList.Items[0].HighlightTag) r22=$($r22Item.HighlightTag)+$($r22Item.ClutchTag) bundle=$(Split-Path $bParse -Leaf) stream=$($streamLines.Count)"
         } catch {
             $script:ValidateFailErr = $_.Exception.ToString()
             [Environment]::ExitCode = 1
@@ -4220,6 +4893,7 @@ if ($ValidateUi) {
     exit 0
 } else {
     $form.Add_Shown({
+        Update-RightCardLayout
         [CSGO2CS2App.WindowGlass]::Apply($form.Handle, ($script:ThemeMode -eq 'dark'))
         Ensure-NodeAndDependenciesReady
         Test-StartupGameInfoGuard

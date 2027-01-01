@@ -78,7 +78,7 @@ jobs:
           }
 
           New-Item -ItemType Directory -Path (Join-Path $stageDir 'assets') -Force | Out-Null
-          Copy-Item 'assets\csgo2cs2.ico' -Destination (Join-Path $stageDir 'assets\csgo2cs2.ico') -Force
+          Copy-Item 'assets\*' -Destination (Join-Path $stageDir 'assets') -Force
 
           New-Item -ItemType Directory -Path (Join-Path $stageDir 'src') -Force | Out-Null
           Copy-Item 'src\*.js' -Destination (Join-Path $stageDir 'src') -Force

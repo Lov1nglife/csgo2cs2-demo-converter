@@ -201,7 +201,7 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
                 var fallbackSeen = new HashSet<(int TickIndex, string Steam64, string Kind)>();
                 foreach (var k in parsed.Kills)
                 {
-                    if (!string.IsNullOrWhiteSpace(k.KillerSteam64) && !IsNonFirearmDesignerName(k.Weapon))
+                    if (!string.IsNullOrWhiteSpace(k.KillerSteam64) && (!IsNonFirearmDesignerName(k.Weapon) || IsKnifeDesignerName(k.Weapon)))
                     {
                         var key = (k.TickIndex, k.KillerSteam64, "fire");
                         if (fallbackSeen.Add(key))
@@ -623,7 +623,7 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
         return (ctrl is { IsValid: true }) ? ctrl : null;
     }
 
-    private static bool IsDamageCompatible(string? scriptWeapon, DamageTypes_t dmgType)
+    private static bool IsDamageCompatible(string? scriptWeapon, DamageTypes_t dmgType, string? attackerWeaponName = null)
     {
         var w = NormalizeKillWeapon(scriptWeapon).ToLowerInvariant();
         if (w is "inferno" or "molotov" or "incgrenade")
@@ -633,13 +633,15 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
         if (string.IsNullOrEmpty(w) || w == "world")
             return (dmgType & DamageTypes_t.DMG_FALL) != 0;
         if (w.Contains("knife") || w.Contains("bayonet"))
-            return (dmgType & DamageTypes_t.DMG_SLASH) != 0 || dmgType == DamageTypes_t.DMG_GENERIC;
+            return (dmgType & (DamageTypes_t.DMG_SLASH | DamageTypes_t.DMG_CLUB)) != 0 ||
+                   dmgType == DamageTypes_t.DMG_GENERIC ||
+                   IsKnifeDesignerName(attackerWeaponName);
         if (w == "taser")
             return (dmgType & (DamageTypes_t.DMG_SHOCK | DamageTypes_t.DMG_BULLET)) != 0;
         return (dmgType & DamageTypes_t.DMG_BULLET) != 0;
     }
 
-    private int TryMatchNativeKill(ulong victimSid, ulong attackerSid, DamageTypes_t dmgType, int replayTick)
+    private int TryMatchNativeKill(ulong victimSid, ulong attackerSid, DamageTypes_t dmgType, int replayTick, string? attackerWeaponName = null)
     {
         if (_script == null || victimSid == 0UL || attackerSid == 0UL)
             return -1;
@@ -658,7 +660,7 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
                 continue;
             if (!ulong.TryParse(k.KillerSteam64, out var kAttSid) || kAttSid != attackerSid)
                 continue;
-            if (!IsDamageCompatible(k.Weapon, dmgType))
+            if (!IsDamageCompatible(k.Weapon, dmgType, attackerWeaponName))
                 continue;
 
             var dist = Math.Abs(k.TickIndex - replayTick);
@@ -691,7 +693,7 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
                     continue;
                 if (!ulong.TryParse(h.AttackerSteam64, out var hAttSid) || hAttSid != attackerSid)
                     continue;
-                if (IsDamageCompatible(h.Weapon, dmgType))
+                if (IsDamageCompatible(h.Weapon, dmgType, attackerWeaponName))
                     return -1;
             }
         }
@@ -699,13 +701,15 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
         return bestIdx;
     }
 
-    private int TryMatchNativeHurt(ulong victimSid, ulong attackerSid, DamageTypes_t dmgType, int replayTick)
+    private int TryMatchNativeHurt(ulong victimSid, ulong attackerSid, DamageTypes_t dmgType, int replayTick, string? attackerWeaponName = null)
     {
         if (_script == null || victimSid == 0UL)
             return -1;
 
         var isSpecialDmg = (dmgType & (DamageTypes_t.DMG_FALL | DamageTypes_t.DMG_BLAST | DamageTypes_t.DMG_BLAST_SURFACE | DamageTypes_t.DMG_BURN)) != 0;
-        var maxTickWin = isSpecialDmg ? 2 : 1;
+        var isKnife = IsKnifeDesignerName(attackerWeaponName);
+        var minTick = (isSpecialDmg || isKnife) ? replayTick - 2 : replayTick - 1;
+        var maxTick = replayTick + 2;
 
         var bestIdx = -1;
         var bestDist = int.MaxValue;
@@ -716,9 +720,9 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
             var h = _script.HealthChanges[i];
             if (h.Health <= 0)
                 continue;
-            var dist = Math.Abs(h.TickIndex - replayTick);
-            if (dist > maxTickWin)
+            if (h.TickIndex < minTick || h.TickIndex > maxTick)
                 continue;
+            var dist = Math.Abs(h.TickIndex - replayTick);
             if (!ulong.TryParse(h.VictimSteam64, out var hVicSid) || hVicSid != victimSid)
                 continue;
 
@@ -732,7 +736,7 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
                 continue;
             }
 
-            if (!IsDamageCompatible(h.Weapon, dmgType))
+            if (!IsDamageCompatible(h.Weapon, dmgType, attackerWeaponName))
                 continue;
 
             if (dist < bestDist)
@@ -787,11 +791,14 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
 
         var attackerCtrl = ResolveDamageAttacker(info);
         var attackerSid = attackerCtrl is { IsValid: true } ? attackerCtrl.SteamID : 0UL;
+        var attackerWeaponName = attackerCtrl is { IsValid: true }
+            ? attackerCtrl.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value?.DesignerName
+            : null;
         var victimSid = victimCtrl.SteamID;
         var replayTick = Server.TickCount - _liveStartTick;
 
         // 1. Check matching unconsumed lethal kill first
-        var killIdx = TryMatchNativeKill(victimSid, attackerSid, info.BitsDamageType, replayTick);
+        var killIdx = TryMatchNativeKill(victimSid, attackerSid, info.BitsDamageType, replayTick, attackerWeaponName);
         if (killIdx >= 0 && attackerCtrl is { IsValid: true })
         {
             var kill = _script.Kills[killIdx];
@@ -836,7 +843,7 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
         }
 
         // 2. Check matching unconsumed non-lethal hurt second
-        var hurtIdx = TryMatchNativeHurt(victimSid, attackerSid, info.BitsDamageType, replayTick);
+        var hurtIdx = TryMatchNativeHurt(victimSid, attackerSid, info.BitsDamageType, replayTick, attackerWeaponName);
         if (hurtIdx >= 0)
         {
             var hurt = _script.HealthChanges[hurtIdx];
@@ -891,6 +898,10 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
             return HookResult.Continue;
         }
 
+        if (IsKnifeDesignerName(attackerWeaponName))
+        {
+            Server.PrintToConsole($"[CSD KNIFE_BLOCK] tick={replayTick} att={attackerCtrl?.PlayerName} vic={victimCtrl.PlayerName} dmg={info.Damage:F1} bits={info.BitsDamageType} wep={attackerWeaponName}");
+        }
         info.Damage = 0.0f;
         return HookResult.Handled;
     }
@@ -1729,9 +1740,7 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
         }
 
         var nowTick = Server.TickCount;
-        var maxClampTick = nowTick + MaxFirearmCooldownClampTicks;
         var nowTime = Server.CurrentTime;
-        var maxClampTime = nowTime + (MaxFirearmCooldownClampTicks / 64.0f) + 0.02f;
 
         for (var i = _nextFireActionIdx; i < _script.FireActions.Count; i++)
         {
@@ -1744,6 +1753,7 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
                 continue;
 
             var isZoom = string.Equals(act.Kind, "zoom", StringComparison.OrdinalIgnoreCase);
+            var isSecondary = string.Equals(act.Kind, "secondary", StringComparison.OrdinalIgnoreCase);
             var targetServerTick = _liveStartTick + act.TickIndex;
             if (isZoom)
             {
@@ -1753,7 +1763,7 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
                     continue;
                 }
             }
-            else
+            else if (!isSecondary)
             {
                 if (_lastFireServerTickBySteamId.TryGetValue(sid, out var lastF) && lastF >= targetServerTick - 2)
                 {
@@ -1772,15 +1782,20 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
                 continue;
 
             var dName = weapon.DesignerName ?? string.Empty;
-            if (IsNonFirearmDesignerName(dName))
+            var isKnife = IsKnifeDesignerName(dName);
+            if (IsNonFirearmDesignerName(dName) && !isKnife)
                 continue;
+
+            var effMaxClampTicks = isKnife ? 24 : MaxFirearmCooldownClampTicks;
+            var maxClampTick = nowTick + effMaxClampTicks;
+            var maxClampTime = nowTime + (effMaxClampTicks / 64.0f) + 0.02f;
 
             var clamped = false;
             var oldPri = weapon.NextPrimaryAttackTick;
             var oldSec = weapon.NextSecondaryAttackTick;
             var oldNextAtk = 0.0f;
 
-            if (!isZoom)
+            if ((!isZoom && !isSecondary) || isKnife)
             {
                 if (weapon.NextPrimaryAttackTick > nowTick && weapon.NextPrimaryAttackTick <= maxClampTick)
                 {
@@ -1797,7 +1812,7 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
                     clamped = true;
                 }
             }
-            else
+            if (isZoom || isSecondary || isKnife)
             {
                 if (weapon.NextSecondaryAttackTick > nowTick && weapon.NextSecondaryAttackTick <= maxClampTick)
                 {
@@ -1831,8 +1846,9 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
             if (clamped)
             {
                 _fireCooldownClamps++;
+                var clampTag = isZoom ? "ZOOM_CLAMP" : (isSecondary ? "SEC_CLAMP" : "FIRE_CLAMP");
                 Server.PrintToConsole(
-                    $"[CSD {(isZoom ? "ZOOM_CLAMP" : "FIRE_CLAMP")}] tick={replayTick} actTick={act.TickIndex} player={player.PlayerName} wep={dName} pri={oldPri}->{weapon.NextPrimaryAttackTick} sec={oldSec}->{weapon.NextSecondaryAttackTick} nextAtk={oldNextAtk:F3}->{nowTime:F3}");
+                    $"[CSD {clampTag}] tick={replayTick} actTick={act.TickIndex} player={player.PlayerName} wep={dName} pri={oldPri}->{weapon.NextPrimaryAttackTick} sec={oldSec}->{weapon.NextSecondaryAttackTick} nextAtk={oldNextAtk:F3}->{nowTime:F3}");
             }
         }
     }
@@ -2443,6 +2459,11 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
         }
     }
 
+    private static bool IsKnifeDesignerName(string? name)
+        => !string.IsNullOrEmpty(name) &&
+           (name.Contains("knife", StringComparison.OrdinalIgnoreCase) ||
+            name.Contains("bayonet", StringComparison.OrdinalIgnoreCase));
+
     private static bool IsNonFirearmDesignerName(string name)
         => name.Contains("knife", StringComparison.OrdinalIgnoreCase) ||
            name.Contains("bayonet", StringComparison.OrdinalIgnoreCase) ||
@@ -2728,7 +2749,11 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
             if (emitSound)
             {
                 string soundEvent;
-                if (isLethal)
+                if (IsKnifeDesignerName(weapon))
+                {
+                    soundEvent = isLethal ? "Weapon_Knife.Stab" : "Weapon_Knife.Hit";
+                }
+                else if (isLethal)
                 {
                     soundEvent = (isHeadshot, hasHelmet, hasArmor) switch
                     {

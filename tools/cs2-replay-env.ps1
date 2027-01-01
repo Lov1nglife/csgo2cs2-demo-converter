@@ -477,6 +477,19 @@ function Build-HighlightDirector {
     Write-Output "CsgoHighlightDirector deployed to $($pluginDir.FullName)"
 }
 
+function Ensure-HighlightDirectorUpToDate {
+    $directorDll = Join-Path $script:AddonsDir 'counterstrikesharp\plugins\CsgoHighlightDirector\CsgoHighlightDirector.dll'
+    $directorSrc = Join-Path (Split-Path -Parent $script:DirectorProjPath) 'CsgoHighlightDirectorPlugin.cs'
+    $needBuild = -not (Test-Path -LiteralPath $directorDll -PathType Leaf)
+    if (-not $needBuild -and (Test-Path -LiteralPath $directorSrc -PathType Leaf)) {
+        if ((Get-Item -LiteralPath $directorSrc).LastWriteTimeUtc -gt (Get-Item -LiteralPath $directorDll).LastWriteTimeUtc) {
+            Write-Output 'CsgoHighlightDirectorPlugin.cs is newer than installed DLL; rebuilding...'
+            $needBuild = $true
+        }
+    }
+    if ($needBuild) { Build-HighlightDirector }
+}
+
 function Get-FreeTcpPort {
     $listener = New-Object System.Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
     $listener.Start()
@@ -982,10 +995,7 @@ function Invoke-GroundProbeAndRebakeOnNetCon {
 function Invoke-RecordDemo {
     Assert-Cs2NotRunning
     Ensure-CssCoreConfigForCosmetics
-    $directorDll = Join-Path $script:AddonsDir 'counterstrikesharp\plugins\CsgoHighlightDirector\CsgoHighlightDirector.dll'
-    if (-not (Test-Path -LiteralPath $directorDll -PathType Leaf)) {
-        Build-HighlightDirector
-    }
+    Ensure-HighlightDirectorUpToDate
     $stagedDtr = Stage-AsciiReplayDtr $DtrPath
     $dirCand = if ($DirectorPath) { $DirectorPath } else { ($DtrPath -replace '\.dtr$', '') + '.director.json' }
     $stagedDir = Stage-AsciiReplayFile $dirCand 'director JSON'
@@ -1130,10 +1140,7 @@ function Invoke-RecordDemoBatch {
     if ($rawItems.Count -eq 0) { throw 'Batch recording spec is empty.' }
 
     Ensure-CssCoreConfigForCosmetics
-    $directorDll = Join-Path $script:AddonsDir 'counterstrikesharp\plugins\CsgoHighlightDirector\CsgoHighlightDirector.dll'
-    if (-not (Test-Path -LiteralPath $directorDll -PathType Leaf)) {
-        Build-HighlightDirector
-    }
+    Ensure-HighlightDirectorUpToDate
 
     $jobs = New-Object System.Collections.ArrayList
     $sharedMap = $null

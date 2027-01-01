@@ -3096,6 +3096,70 @@ function isNonCombatFireWeapon(weaponName) {
   return /knife|bayonet|flashbang|smokegrenade|hegrenade|molotov|incgrenade|decoy|c4|taser/.test(w);
 }
 
+function isKnifeWeaponName(weaponName) {
+  return /knife|bayonet/i.test(String(weaponName || ""));
+}
+
+function isNonFireActionWeapon(weaponName) {
+  const w = String(weaponName || "").toLowerCase();
+  if (!w) return true;
+  return /flashbang|smokegrenade|hegrenade|molotov|incgrenade|decoy|c4|taser/.test(w);
+}
+
+function collectSyntheticKnifeAttacks(eventsByTick, windowStart, windowEnd) {
+  const result = new Map();
+  if (!eventsByTick) return result;
+  const fires = eventsByTick.fires || new Map();
+
+  const hasNearbyKnifeFire = (tick, steam64) => {
+    for (let dt = -2; dt <= 2; dt++) {
+      const fw = fires.get(`${tick + dt}|${steam64}`);
+      if (fw !== undefined && isKnifeWeaponName(fw)) return true;
+    }
+    return false;
+  };
+
+  for (const h of (eventsByTick.hurts || [])) {
+    if (!h || !Number.isFinite(h.tick) || h.tick < windowStart || h.tick > windowEnd) continue;
+    const steam64 = h.attackerSteam64;
+    if (!steam64 || !isKnifeWeaponName(h.weapon)) continue;
+    if (hasNearbyKnifeFire(h.tick, steam64)) continue;
+    const isLightSlash = h.dmgHealth > 0 && h.dmgHealth <= 42 && h.health > 0;
+    const key = `${h.tick}|${steam64}`;
+    const prev = result.get(key);
+    const button = (prev && prev.button === IN_ATTACK2) || !isLightSlash ? IN_ATTACK2 : IN_ATTACK;
+    result.set(key, {
+      tick: h.tick,
+      steam64,
+      button,
+      kind: button === IN_ATTACK2 ? "secondary" : "fire",
+      weapon: h.weapon || "weapon_knife"
+    });
+  }
+
+  for (const d of (eventsByTick.deaths || [])) {
+    if (!d || !Number.isFinite(d.tick) || d.tick < windowStart || d.tick > windowEnd) continue;
+    const steam64 = d.killerSteam64;
+    if (!steam64 || !isKnifeWeaponName(d.weapon)) continue;
+    if (hasNearbyKnifeFire(d.tick, steam64)) continue;
+    const key = `${d.tick}|${steam64}`;
+    const prev = result.get(key);
+    if (!prev) {
+      result.set(key, {
+        tick: d.tick,
+        steam64,
+        button: IN_ATTACK2,
+        kind: "secondary",
+        weapon: d.weapon || "weapon_knife"
+      });
+    } else if (!prev.weapon || prev.weapon === "knife") {
+      prev.weapon = d.weapon || prev.weapon;
+    }
+  }
+
+  return result;
+}
+
 function detectSmokeConflicts(eventsByTick, projectiles, tickSamples, windowStart, windowEnd, step, offset) {
   const smokes = (projectiles || []).filter(p => p.kind === "smoke" && Array.isArray(p.detonatePos) && p.detonatePos.length >= 3);
   if (smokes.length === 0) return [];
@@ -3744,6 +3808,7 @@ function buildPlayerTrack(steam64Str, windowStart, windowEnd, step, samplesMap, 
 
   const deathTick = events.deaths.find(d => d.victimSteam64 === steam64Str && d.tick >= windowStart)?.tick;
   const maxSampleTick = deathTick !== undefined ? Math.min(windowEnd, deathTick + step) : windowEnd;
+  const syntheticKnifeAttacks = collectSyntheticKnifeAttacks(events, windowStart, windowEnd);
 
   const pickedTicks = [];
   for (let t = windowStart; t <= maxSampleTick; t += step) {
@@ -3751,8 +3816,8 @@ function buildPlayerTrack(steam64Str, windowStart, windowEnd, step, samplesMap, 
     let raw = evenRaw;
     if (step === 2 && t + 1 <= maxSampleTick) {
       const oddKey = `${t + 1}|${steam64Str}`;
-      const hasShotOnOdd = events.fires.has(oddKey) || events.deaths.some(d => d.tick === t + 1 && d.killerSteam64 === steam64Str);
-      if (hasShotOnOdd && !events.fires.has(`${t}|${steam64Str}`)) {
+      const hasShotOnOdd = events.fires.has(oddKey) || syntheticKnifeAttacks.has(oddKey) || events.deaths.some(d => d.tick === t + 1 && d.killerSteam64 === steam64Str);
+      if (hasShotOnOdd && !events.fires.has(`${t}|${steam64Str}`) && !syntheticKnifeAttacks.has(`${t}|${steam64Str}`)) {
         const oddRaw = samplesMap.get(t + 1)?.get(steam64Str);
         if (oddRaw && evenRaw) {
           // Keep movement origin/velocity strictly on the even tick to prevent 1.5x/0.5x spray stutter,
@@ -3861,6 +3926,13 @@ function buildPlayerTrack(steam64Str, windowStart, windowEnd, step, samplesMap, 
         if (step === 2 && dt === 1) {
           oddSubticks.push({ when: 0.5, button: Number(IN_ATTACK), pressed: 1.0 });
           oddSubticks.push({ when: 0.75, button: Number(IN_ATTACK), pressed: 0.0 });
+        }
+      } else if (syntheticKnifeAttacks.has(key)) {
+        const sk = syntheticKnifeAttacks.get(key);
+        pulse |= sk.button;
+        if (step === 2 && dt === 1) {
+          oddSubticks.push({ when: 0.5, button: Number(sk.button), pressed: 1.0 });
+          oddSubticks.push({ when: 0.75, button: Number(sk.button), pressed: 0.0 });
         }
       }
       if (events.jumps.has(key) || ((prevSample.entityFlags & 1) !== 0 && (r.entityFlags & 1) === 0 && dt === 0)) {
@@ -5060,10 +5132,13 @@ async function main() {
     fireActions.push({ tick, tickIndex, steam64, kind, weapon });
   };
   for (const [key, weaponName] of (pass2.eventsByTick.fires || new Map()).entries()) {
-    if (isNonCombatFireWeapon(weaponName)) continue;
+    if (isNonFireActionWeapon(weaponName)) continue;
     const sep = key.indexOf("|");
     if (sep <= 0) continue;
     addFireAction(Number(key.slice(0, sep)), key.slice(sep + 1), "fire", weaponName || "");
+  }
+  for (const sk of collectSyntheticKnifeAttacks(pass2.eventsByTick, windowStart, windowEnd).values()) {
+    addFireAction(sk.tick, sk.steam64, sk.kind, sk.weapon || "");
   }
   for (const key of (pass2.eventsByTick.zooms || new Set())) {
     const sep = key.indexOf("|");

@@ -11,8 +11,11 @@
 
 ---
 
-## 核心功能（v1.1.3）
+## 核心功能（v1.1.4）
 
+- **全新外观升级与品牌图标（`v1.1.4`）**：全面重整 `1140×760` 主界面版式与留白，精细调校浅色/深色（`◐ 浅色 / ☾ 深色`）主题配色、全宽贴边页眉/页脚栏、Win32 深色滚动条、高对比度自绘复选框/微调器/进度条与可折叠运行日志抽屉；更换高清去白边自定义应用图标（`assets/csgo2cs2.ico` & `assets/csgo2cs2-icon.png`）。
+- **回合残局与单杀显示修复（`v1.1.4`）**：优先展示回合内最大残局徽章（`1v4` 不再被最后一杀覆盖为 `1v1`），自动美化武器短名（`Karambit`、`AWP` 等），并修复 PowerShell 5.1 单杀回合计数缺失问题（正常显示 `1杀 · ...`）。
+- **CS:GO → CS2 刀杀全链路修复（`v1.1.4`）**：自动为 CS:GO 不记录 `weapon_fire` 的右键重刺补充合成 `IN_ATTACK2` 按键与 `fireActions`（`secondary`），将近战动作纳入 `CsgoHighlightDirector` 冷却夹紧（`FIRE_CLAMP`/`SEC_CLAMP` 放宽至 24 tick，避免切刀冷却吞掉首刀），放宽近战原生伤害判定窗口并改用 `Weapon_Knife.Hit` / `Weapon_Knife.Stab` 兜底音效；当 `CsgoHighlightDirectorPlugin.cs` 更新时自动重编译服务端插件 DLL。
 - **Phase 2 `NativeCommandError` 热修复（`v1.1.3`）**：修复独立打包版在 Phase 2 重烘焙/图名回写时因 `dist\export-csgo-to-dtr.bundle.js` 输出 Node.js `[DEP0005] DeprecationWarning` 到 `stderr`、在 Windows PowerShell 5.1 `$ErrorActionPreference = 'Stop'` 下误触发 `NativeCommandError` 导致退出码 `1` 失败的问题；同时在 `--rebake-dtr` / `--patch-dtr-map` 子命令下改为按需懒加载 `demofile`。
 
 - **开箱即用独立包（免 `npm install`）**：Release 已通过 `esbuild` 将解析与导出脚本预打包至 `dist/*.bundle.js`，内置多分辨率图标，解压后双击 `CSGO2CS2.exe` 或 `Start.bat` 即可启动（本地只需 Node.js 与 CS2）；支持直接把 `.dem` 拖到 `CSGO2CS2.exe` / `Start.bat` 上自动载入。
@@ -34,7 +37,7 @@
 ## 快速开始
 
 ### 方式一：直接下载 Release（推荐，免 `npm install`）
-1. 前往 [Releases](https://github.com/Lov1nglife/csgo2cs2-demo-converter/releases) 下载最新版 `CSGO2CS2-Demo-Converter-v1.1.3-win64.zip` 并解压。
+1. 前往 [Releases](https://github.com/Lov1nglife/csgo2cs2-demo-converter/releases) 下载最新版 `CSGO2CS2-Demo-Converter-v1.1.4-win64.zip` 并解压。
 2. 确保本机已安装 [Node.js LTS](https://nodejs.org/) 与 **Counter-Strike 2**。
 3. 双击运行 **`CSGO2CS2.exe`** 或 **`Start.bat`**（也可以直接把 `.dem` 文件拖到 `CSGO2CS2.exe` / `Start.bat` 图标上快速载入）。
 
@@ -74,10 +77,14 @@ npm run build:js       # 生成 dist/*.bundle.js
 
 ## English Summary
 
-**CS:GO → CS2 Demo Converter (v1.1.3)** is a standalone Windows GUI + CLI pipeline to convert **CS:GO (Source 1)** demo rounds and highlight clips into playable **CS2 (Source 2)** `.dem` files.
+**CS:GO → CS2 Demo Converter (v1.1.4)** is a standalone Windows GUI + CLI pipeline to convert **CS:GO (Source 1)** demo rounds and highlight clips into playable **CS2 (Source 2)** `.dem` files.
 
 - **Important when watching converted demos in CS2**: Always run **`cl_demo_predict 0`** in the CS2 console before `playdemo` to disable client-side TrueView prediction (converted CSTV bot-replay demos do not carry client `UserCmd` streams; leaving `cl_demo_predict 1` enabled causes flickering and broken first-person view/animations). Or simply click **"Play in CS2 Now"** after export.
-- **What's New in v1.1.3 / v1.1.2 / v1.1.1**:
+- **What's New in v1.1.4**:
+  - **UI Redesign & New Brand Icon**: Modernized spacious `1140×760` layout with refined Light/Dark themes (`◐ Light / ☾ Dark`), full-bleed header/footer dividers, dark-mode Win32 scrollbars, crisp checkboxes/steppers/progress track, collapsible log drawer, and a crisp halo-free custom icon (`assets/csgo2cs2.ico` & `assets/csgo2cs2-icon.png`).
+  - **Clutch & Round Display Fixes**: `Get-BestClutchBadge` shows peak round clutch (`1v4` instead of final `1v1`), cleans weapon display names (`Karambit`, `AWP`, etc.), and fixes PowerShell 5.1 1-element array unrolling so single-kill rounds cleanly display `1K` / `1杀`.
+  - **Universal Knife Attack & Kill Fidelity**: Synthesizes `IN_ATTACK2` right-click stabs (omitted by CS:GO `weapon_fire`), includes melee actions in `fireActions` and `CsgoHighlightDirector` cooldown clamping (`FIRE_CLAMP`/`SEC_CLAMP`, up to 24 ticks), widens melee native hurt matching & `DMG_SLASH|DMG_CLUB` compatibility, uses `Weapon_Knife.Hit` / `Weapon_Knife.Stab` fallback SFX, and automatically rebuilds `CsgoHighlightDirector.dll` whenever `CsgoHighlightDirectorPlugin.cs` is newer.
+- **Previous Highlights (`v1.1.1`–`v1.1.3`)**:
   - **Phase 2 `NativeCommandError` Hotfix (`v1.1.3`)**: Wraps external Node invocations with `--no-deprecation` + temporary `Continue` error action preference in `cs2-replay-env.ps1` (checking `$LASTEXITCODE` explicitly so harmless Node `stderr` warnings never trigger PowerShell 5.1 `NativeCommandError`), and lazy-loads `demofile` only during `.dem` parsing passes so `--rebake-dtr` and `--patch-dtr-map` never trigger `bytebuffer` `[DEP0005]`.
   - **Short-Demo & Highlight Clip `userinfo` Keyframe Fix (`v1.1.2`)**: Sets `demo_writefullupdate_rate 5` during CSTV recording so short rounds (< 60s) and clipped highlights always embed full player `user_id` tables for external CS2 demo parsers (`demoparser2`, HLAE, Demo Recorder).
   - **Adaptive Team Logo Avatars**: Auto-trims transparent borders and chooses background contrast automatically (dark/black logos -> soft white `#F4F6F9`, light/vibrant logos -> black `#000000`, split black+white logos -> gray `#6E7480`, plus optional dark-style inversion and manual color selector).
