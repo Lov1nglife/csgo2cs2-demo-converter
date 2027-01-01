@@ -122,6 +122,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.stage.outputs.tag }}
-          name: "CSGO -> CS2 Demo Converter ${{ steps.stage.outputs.tag }}"
+          name: "CSGO2CS2 ${{ steps.stage.outputs.tag }}"
           generate_release_notes: true
           files: ${{ steps.stage.outputs.zip_path }}

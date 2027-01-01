@@ -40,8 +40,14 @@ namespace CSGO2CS2App {
     }
 
     public static class WindowGlass {
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MARGINS {
+            public int Left, Right, Top, Bottom;
+        }
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS pMarInset);
         [DllImport("user32.dll")]
         private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, int nFlags);
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
@@ -57,6 +63,14 @@ namespace CSGO2CS2App {
                 DwmSetWindowAttribute(hwnd, 20, ref useDark, 4);
                 int corner = 2;
                 DwmSetWindowAttribute(hwnd, 33, ref corner, 4);
+            } catch {}
+        }
+        public static void ApplyFramelessShadow(IntPtr hwnd, bool dark) {
+            if (hwnd == IntPtr.Zero) return;
+            Apply(hwnd, dark);
+            try {
+                MARGINS m = new MARGINS { Left = 0, Right = 0, Top = 1, Bottom = 0 };
+                DwmExtendFrameIntoClientArea(hwnd, ref m);
             } catch {}
         }
         public static void ApplyScrollTheme(IntPtr hwnd, bool dark) {
@@ -82,7 +96,10 @@ namespace CSGO2CS2App {
 $script:Root = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $script:SettingsPath = Join-Path $script:Root 'settings.json'
 $script:MapProfilesPath = Join-Path $script:Root 'tools\cs2-replay-cache\map-profiles.json'
-$script:AppVersion = '1.1.4'
+$script:AppVersion = '1.1.5'
+$script:GitHubRepo = 'Lov1nglife/csgo2cs2-demo-converter'
+$script:LatestReleaseInfo = $null
+$script:UpdateCheckState = $null
 try {
     $pkgFile = Join-Path $script:Root 'package.json'
     if (Test-Path -LiteralPath $pkgFile -PathType Leaf) {
@@ -275,6 +292,26 @@ $script:I18n = @{
         VacGuardPrompt   = "检测到 CS2 gameinfo.gi 目前仍保留上次异常退出的 Metamod 搜索路径！`r`n在参与 VAC 官匹/平台对局前必须清理。是否立即恢复为 VAC 安全纯净状态？"
         RecentEmpty      = '（暂无最近打开记录）'
         RecentClear      = '清除历史记录'
+        CheckUpdateBtn   = '检查软件更新…'
+        UpdateTipCurrent = '当前版本 v{0} · 点击检查在线更新'
+        UpdateTipAvail   = '发现新版本 {0} · 点击查看更新说明并一键升级'
+        UpdateBadgeNew   = '↑ {0}'
+        UpdateDlgTitle   = 'CSGO2CS2 在线更新'
+        UpdateCurVer     = '当前版本：'
+        UpdateNewVer     = '最新版本：'
+        UpdateChecking   = '正在连接 GitHub Releases 检查最新版本…'
+        UpdateUpToDate   = '✓ 当前已是最新版本（v{0}）'
+        UpdateAvailable  = '★ 发现新版本 {0}（发布于 {1}）'
+        UpdateError      = '检查更新失败：{0}'
+        UpdateNoAsset    = '该版本未附带 Windows 压缩包，请点击「打开 GitHub」手动下载。'
+        UpdateDownloading = '正在下载 {0} ({1} / {2})…'
+        UpdateVerifying  = '正在校验压缩包完整性并准备升级…'
+        UpdateApplying   = '校验通过，正在自动替换文件并重启 CSGO2CS2…'
+        UpdateNowBtn     = '立即下载并自动更新'
+        UpdateCheckAgainBtn = '重新检查'
+        UpdateOpenGitHubBtn = '打开 GitHub ↗'
+        UpdateCloseBtn   = '关闭'
+        UpdatePreserveNote = '说明：自动升级会完整保留您的 settings.json、历史头像、地面缓存与输出目录，并在重启后自动刷新图标缓存。'
     }
     en = @{
         AppSub           = 'Era-Matched Legacy Maps · Highlight Slicing · Native CS2 .dem Export'
@@ -408,6 +445,26 @@ $script:I18n = @{
         VacGuardPrompt   = "CS2 gameinfo.gi still has an active Metamod SearchPath from a previous interrupted session!`r`nYou must restore it before joining VAC servers. Restore VAC-safe state now?"
         RecentEmpty      = '(No recent demos)'
         RecentClear      = 'Clear History'
+        CheckUpdateBtn   = 'Check Updates…'
+        UpdateTipCurrent = 'Current version v{0} · Click to check for updates'
+        UpdateTipAvail   = 'New release {0} available · Click to view notes & update'
+        UpdateBadgeNew   = '↑ {0}'
+        UpdateDlgTitle   = 'CSGO2CS2 Online Updater'
+        UpdateCurVer     = 'Current:'
+        UpdateNewVer     = 'Latest:'
+        UpdateChecking   = 'Checking GitHub Releases for updates…'
+        UpdateUpToDate   = '✓ You are already on the latest version (v{0}).'
+        UpdateAvailable  = '★ New version {0} is available (published {1})'
+        UpdateError      = 'Update check failed: {0}'
+        UpdateNoAsset    = 'No Windows zip asset attached to this release. Click Open GitHub to download manually.'
+        UpdateDownloading = 'Downloading {0} ({1} / {2})…'
+        UpdateVerifying  = 'Verifying archive integrity and staging update…'
+        UpdateApplying   = 'Verified! Applying update and restarting CSGO2CS2…'
+        UpdateNowBtn     = 'Download & Auto-Update'
+        UpdateCheckAgainBtn = 'Check Again'
+        UpdateOpenGitHubBtn = 'Open GitHub ↗'
+        UpdateCloseBtn   = 'Close'
+        UpdatePreserveNote = 'Note: Your settings.json, custom avatars, ground cache, and output demos are preserved automatically, and the .exe icon cache is refreshed.'
     }
 }
 
@@ -626,19 +683,229 @@ namespace CSGO2CS2App {
         }
     }
 
+    public class ModernForm : Form {
+        public int HeaderHeightPx { get; set; }
+        public int ResizeBorderPx { get; set; }
+        public Color FrameBorderColor { get; set; }
+
+        private const int WM_NCCALCSIZE = 0x0083;
+        private const int WM_NCHITTEST  = 0x0084;
+        private const int WM_NCACTIVATE = 0x0086;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT { public int Left, Top, Right, Bottom; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NCCALCSIZE_PARAMS {
+            public RECT rgrc0, rgrc1, rgrc2;
+            public IntPtr lppos;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MONITORINFO {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+        [DllImport("user32.dll")]
+        private static extern bool IsZoomed(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+        [DllImport("user32.dll")]
+        private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+        public ModernForm() {
+            SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer, true);
+            HeaderHeightPx = 64;
+            ResizeBorderPx = 6;
+            FrameBorderColor = Color.FromArgb(203, 213, 225);
+        }
+
+        protected override Size SizeFromClientSize(Size clientSize) {
+            return clientSize;
+        }
+
+        protected override void OnHandleCreated(EventArgs e) {
+            base.OnHandleCreated(e);
+            SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0020 | 0x0002 | 0x0001 | 0x0004 | 0x0010);
+        }
+
+        protected override void WndProc(ref Message m) {
+            if (m.Msg == WM_NCCALCSIZE && m.WParam != IntPtr.Zero) {
+                NCCALCSIZE_PARAMS p = (NCCALCSIZE_PARAMS)Marshal.PtrToStructure(m.LParam, typeof(NCCALCSIZE_PARAMS));
+                if (IsZoomed(Handle)) {
+                    IntPtr hMon = MonitorFromWindow(Handle, 2);
+                    if (hMon != IntPtr.Zero) {
+                        MONITORINFO mi = new MONITORINFO();
+                        mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                        if (GetMonitorInfo(hMon, ref mi)) {
+                            p.rgrc0 = mi.rcWork;
+                        }
+                    }
+                }
+                Marshal.StructureToPtr(p, m.LParam, false);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            if (m.Msg == WM_NCACTIVATE && WindowState != FormWindowState.Minimized) {
+                m.Result = new IntPtr(1);
+                return;
+            }
+            base.WndProc(ref m);
+            if (m.Msg == WM_NCHITTEST && m.Result == (IntPtr)1) {
+                long lp = m.LParam.ToInt64();
+                int sx = unchecked((short)(lp & 0xFFFF));
+                int sy = unchecked((short)((lp >> 16) & 0xFFFF));
+                Point pt = PointToClient(new Point(sx, sy));
+                if (WindowState != FormWindowState.Maximized) {
+                    int b = Math.Max(6, ResizeBorderPx);
+                    bool left = pt.X < b;
+                    bool right = pt.X >= ClientSize.Width - b;
+                    bool top = pt.Y < b;
+                    bool bottom = pt.Y >= ClientSize.Height - b;
+                    if (top && left) { m.Result = (IntPtr)13; return; }
+                    if (top && right) { m.Result = (IntPtr)14; return; }
+                    if (bottom && left) { m.Result = (IntPtr)16; return; }
+                    if (bottom && right) { m.Result = (IntPtr)17; return; }
+                    if (left) { m.Result = (IntPtr)10; return; }
+                    if (right) { m.Result = (IntPtr)11; return; }
+                    if (top) { m.Result = (IntPtr)12; return; }
+                    if (bottom) { m.Result = (IntPtr)15; return; }
+                }
+                if (pt.Y >= 0 && pt.Y < HeaderHeightPx) {
+                    m.Result = (IntPtr)2;
+                }
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e) {
+            base.OnPaint(e);
+            if (WindowState != FormWindowState.Maximized && ClientSize.Width > 2 && ClientSize.Height > 2) {
+                using (Pen pen = new Pen(FrameBorderColor, 1f)) {
+                    e.Graphics.DrawRectangle(pen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+                }
+            }
+        }
+    }
+
+    public class TitleLabel : Label {
+        protected override void WndProc(ref Message m) {
+            if (m.Msg == 0x0084) { m.Result = (IntPtr)(-1); return; }
+            base.WndProc(ref m);
+        }
+    }
+
+    public class TitlePictureBox : PictureBox {
+        protected override void WndProc(ref Message m) {
+            if (m.Msg == 0x0084) { m.Result = (IntPtr)(-1); return; }
+            base.WndProc(ref m);
+        }
+    }
+
+    public class WindowCaptionButton : Control {
+        public int Kind { get; set; } // 0=Minimize, 1=Maximize/Restore, 2=Close
+        private bool isMaximized = false;
+        public bool IsMaximized { get { return isMaximized; } set { if (isMaximized != value) { isMaximized = value; Invalidate(); } } }
+        private bool hovering = false;
+        private bool pressing = false;
+        public WindowCaptionButton() {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Cursor = Cursors.Hand;
+        }
+        protected override void OnMouseEnter(EventArgs e) { hovering = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hovering = false; pressing = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { pressing = true; Invalidate(); } base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { pressing = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnPaintBackground(PaintEventArgs e) { e.Graphics.Clear(DrawUtil.ResolveBg(this)); }
+        protected override void OnPaint(PaintEventArgs e) {
+            e.Graphics.Clear(DrawUtil.ResolveBg(this));
+            Color glyph = ThemePalette.Text;
+            if (Kind == 2 && (hovering || pressing)) {
+                Color bg = pressing ? Color.FromArgb(196, 15, 30) : Color.FromArgb(232, 17, 35);
+                using (SolidBrush br = new SolidBrush(bg)) e.Graphics.FillRectangle(br, ClientRectangle);
+                glyph = Color.White;
+            } else if (hovering || pressing) {
+                int alpha = pressing ? (ThemePalette.IsDark ? 42 : 28) : (ThemePalette.IsDark ? 24 : 15);
+                Color tint = ThemePalette.IsDark ? Color.FromArgb(alpha, 255, 255, 255) : Color.FromArgb(alpha, 15, 23, 42);
+                using (SolidBrush br = new SolidBrush(tint)) e.Graphics.FillRectangle(br, ClientRectangle);
+            }
+            float sc = Math.Max(0.85f, Height / 60f);
+            float pw = Math.Max(1.1f, 1.25f * sc);
+            int sz = Math.Max(8, (int)Math.Round(10.0f * sc));
+            int cx = Width / 2;
+            int cy = Height / 2;
+            int l = cx - sz / 2;
+            int t = cy - sz / 2;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (Pen pen = new Pen(glyph, pw)) {
+                if (Kind == 0) {
+                    e.Graphics.SmoothingMode = SmoothingMode.None;
+                    e.Graphics.DrawLine(pen, l, cy, l + sz, cy);
+                } else if (Kind == 1) {
+                    e.Graphics.SmoothingMode = SmoothingMode.None;
+                    if (!isMaximized) {
+                        e.Graphics.DrawRectangle(pen, l, t, sz, sz);
+                    } else {
+                        int off = Math.Max(2, (int)Math.Round(2.0f * sc));
+                        int inner = Math.Max(6, sz - off);
+                        e.Graphics.DrawLine(pen, l + off, t, l + off + inner, t);
+                        e.Graphics.DrawLine(pen, l + off + inner, t, l + off + inner, t + inner);
+                        e.Graphics.DrawRectangle(pen, l, t + off, inner, inner);
+                    }
+                } else {
+                    pen.StartCap = LineCap.Round;
+                    pen.EndCap = LineCap.Round;
+                    e.Graphics.DrawLine(pen, l, t, l + sz, t + sz);
+                    e.Graphics.DrawLine(pen, l + sz, t, l, t + sz);
+                }
+            }
+        }
+    }
+
     public class RoundPanel : Panel {
         private Color fillColor = Color.FromArgb(19, 26, 39);
         private Color borderColor = Color.FromArgb(31, 43, 64);
         private int cornerRadius = 12;
         private bool elevated = false;
         private int barDockEdge = 0; // 0=rounded box, 1=full top bar + bottom hairline, 2=full bottom bar + top hairline
+        private bool isTitleBar = false;
+        private int resizeEdgePx = 6;
+        private bool drawOuterSides = false;
         public Color FillColor { get { return fillColor; } set { fillColor = value; Invalidate(); } }
         public Color BorderColor { get { return borderColor; } set { borderColor = value; Invalidate(); } }
         public int CornerRadius { get { return cornerRadius; } set { cornerRadius = Math.Max(1, value); Invalidate(); } }
         public bool Elevated { get { return elevated; } set { elevated = value; Invalidate(); } }
         public int BarDockEdge { get { return barDockEdge; } set { barDockEdge = value; Invalidate(); } }
+        public bool IsTitleBar { get { return isTitleBar; } set { isTitleBar = value; } }
+        public int ResizeEdgePx { get { return resizeEdgePx; } set { resizeEdgePx = Math.Max(4, value); } }
+        public bool DrawOuterSides { get { return drawOuterSides; } set { drawOuterSides = value; Invalidate(); } }
         public RoundPanel() {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+        protected override void WndProc(ref Message m) {
+            const int WM_NCHITTEST = 0x0084;
+            if (m.Msg == WM_NCHITTEST) {
+                if (isTitleBar) {
+                    m.Result = (IntPtr)(-1);
+                    return;
+                }
+                if (barDockEdge == 2) {
+                    long lp = m.LParam.ToInt64();
+                    int sx = unchecked((short)(lp & 0xFFFF));
+                    int sy = unchecked((short)((lp >> 16) & 0xFFFF));
+                    Point pt = PointToClient(new Point(sx, sy));
+                    if (pt.Y >= Height - resizeEdgePx || pt.X < resizeEdgePx || pt.X >= Width - resizeEdgePx) {
+                        m.Result = (IntPtr)(-1);
+                        return;
+                    }
+                }
+            }
+            base.WndProc(ref m);
         }
         protected override void OnPaintBackground(PaintEventArgs e) {
             e.Graphics.Clear(barDockEdge > 0 ? fillColor : DrawUtil.ResolveBg(this));
@@ -650,6 +917,12 @@ namespace CSGO2CS2App {
                 using (Pen pen = new Pen(borderColor, 1f)) {
                     int yLine = barDockEdge == 1 ? Height - 1 : 0;
                     e.Graphics.DrawLine(pen, 0, yLine, Width, yLine);
+                    if (drawOuterSides) {
+                        e.Graphics.DrawLine(pen, 0, 0, 0, Height - 1);
+                        e.Graphics.DrawLine(pen, Width - 1, 0, Width - 1, Height - 1);
+                        if (barDockEdge == 1) e.Graphics.DrawLine(pen, 0, 0, Width - 1, 0);
+                        else e.Graphics.DrawLine(pen, 0, Height - 1, Width - 1, Height - 1);
+                    }
                 }
                 return;
             }
@@ -1475,9 +1748,9 @@ function New-Label {
     param(
         [Windows.Forms.Control]$Parent, [string]$Text, [int]$X, [int]$Y, [int]$W, [int]$H = 22,
         [single]$FontSize = 9, [Drawing.FontStyle]$Style = [Drawing.FontStyle]::Regular,
-        [Drawing.Color]$Color = [Drawing.Color]::Empty, [switch]$Wrap
+        [Drawing.Color]$Color = [Drawing.Color]::Empty, [switch]$Wrap, [switch]$Passthrough
     )
-    $l = New-Object Windows.Forms.Label
+    $l = if ($Passthrough) { New-Object CSGO2CS2App.TitleLabel } else { New-Object Windows.Forms.Label }
     $l.Text = $Text
     $l.Location = New-Object Drawing.Point($X, $Y)
     $l.Size = New-Object Drawing.Size($W, $H)
@@ -2593,6 +2866,466 @@ function Format-ExportDemoFileName([string]$Template, [string]$SourceDemoPath, [
     return $outName
 }
 
+# ---- In-App Online Updater ----
+$script:FetchReleaseJsonScript = {
+    param([string]$Url, [string]$UserAgent, [int]$TimeoutSec)
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $req = [Net.HttpWebRequest]::Create($Url)
+        $req.Method = 'GET'
+        $req.UserAgent = $UserAgent
+        $req.Accept = 'application/vnd.github+json'
+        $req.Timeout = [Math]::Max(2000, $TimeoutSec * 1000)
+        $req.ReadWriteTimeout = [Math]::Max(2000, $TimeoutSec * 1000)
+        $resp = $req.GetResponse()
+        try {
+            $sr = New-Object IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8)
+            try {
+                return [pscustomobject]@{ ok = $true; json = $sr.ReadToEnd(); error = '' }
+            } finally { $sr.Dispose() }
+        } finally { $resp.Dispose() }
+    } catch {
+        return [pscustomobject]@{ ok = $false; json = ''; error = $_.Exception.Message }
+    }
+}
+
+function ConvertTo-SemVerTuple([string]$Tag) {
+    $t = if ($null -eq $Tag) { '' } else { $Tag.Trim() }
+    if ($t -match '(\d+)\.(\d+)(?:\.(\d+))?') {
+        $maj = [int]$matches[1]
+        $min = [int]$matches[2]
+        $pat = if ($matches[3]) { [int]$matches[3] } else { 0 }
+        return @($maj, $min, $pat)
+    }
+    return @(0, 0, 0)
+}
+
+function Compare-AppSemVer([string]$VerA, [string]$VerB) {
+    $a = ConvertTo-SemVerTuple $VerA
+    $b = ConvertTo-SemVerTuple $VerB
+    for ($i = 0; $i -lt 3; $i++) {
+        if ($a[$i] -gt $b[$i]) { return 1 }
+        if ($a[$i] -lt $b[$i]) { return -1 }
+    }
+    return 0
+}
+
+function Select-ReleaseZipAsset($ReleaseObj) {
+    if ($null -eq $ReleaseObj -or -not $ReleaseObj.PSObject.Properties['assets']) { return $null }
+    $assets = @($ReleaseObj.assets | Where-Object {
+        $_ -and $_.name -and $_.browser_download_url -and ([string]$_.name -match '\.zip$')
+    })
+    if ($assets.Count -eq 0) { return $null }
+    $preferred = $assets | Where-Object { [string]$_.name -match 'win64\.zip$' } | Select-Object -First 1
+    $chosen = if ($null -ne $preferred) { $preferred } else { $assets[0] }
+    $sz = if ($chosen.PSObject.Properties['size']) { [long]$chosen.size } else { 0L }
+    return [pscustomobject]@{
+        name = [string]$chosen.name
+        url  = [string]$chosen.browser_download_url
+        size = $sz
+    }
+}
+
+function Convert-ReleaseResponseToInfo($RawFetchResult) {
+    if ($null -eq $RawFetchResult -or -not $RawFetchResult.ok) {
+        $errMsg = if ($RawFetchResult -and $RawFetchResult.error) { [string]$RawFetchResult.error } else { 'Network error' }
+        return [pscustomobject]@{
+            ok = $false; tag = ''; version = ''; name = ''; body = ''; publishedAt = ''
+            htmlUrl = "https://github.com/$($script:GitHubRepo)/releases"; asset = $null; hasUpdate = $false; error = $errMsg
+        }
+    }
+    try {
+        $obj = $RawFetchResult.json | ConvertFrom-Json
+        $tag = if ($obj.PSObject.Properties['tag_name']) { [string]$obj.tag_name } else { '' }
+        $ver = ($tag -replace '^[vV]+', '').Trim()
+        $relName = if ($obj.PSObject.Properties['name'] -and $obj.name) { [string]$obj.name } else { $tag }
+        $body = if ($obj.PSObject.Properties['body'] -and $obj.body) { ([string]$obj.body) -replace "`r?`n", "`r`n" } else { '' }
+        $pub = if ($obj.PSObject.Properties['published_at'] -and $obj.published_at) {
+            try { ([DateTime]::Parse([string]$obj.published_at)).ToLocalTime().ToString('yyyy-MM-dd HH:mm') } catch { [string]$obj.published_at }
+        } else { '' }
+        $htmlUrl = if ($obj.PSObject.Properties['html_url'] -and $obj.html_url) { [string]$obj.html_url } else { "https://github.com/$($script:GitHubRepo)/releases" }
+        $asset = Select-ReleaseZipAsset $obj
+        $hasUpdate = (-not [string]::IsNullOrWhiteSpace($ver)) -and ((Compare-AppSemVer $ver $script:AppVersion) -gt 0)
+        return [pscustomobject]@{
+            ok = $true; tag = $tag; version = $ver; name = $relName; body = $body
+            publishedAt = $pub; htmlUrl = $htmlUrl; asset = $asset; hasUpdate = $hasUpdate; error = ''
+        }
+    } catch {
+        return [pscustomobject]@{
+            ok = $false; tag = ''; version = ''; name = ''; body = ''; publishedAt = ''
+            htmlUrl = "https://github.com/$($script:GitHubRepo)/releases"; asset = $null; hasUpdate = $false; error = $_.Exception.Message
+        }
+    }
+}
+
+function Get-LatestAppReleaseInfo([int]$TimeoutSec = 8) {
+    $url = "https://api.github.com/repos/$($script:GitHubRepo)/releases/latest"
+    $ua  = "CSGO2CS2/$($script:AppVersion)"
+    $raw = & $script:FetchReleaseJsonScript $url $ua $TimeoutSec
+    return (Convert-ReleaseResponseToInfo $raw)
+}
+
+function Sync-VersionUpdateBadge($ReleaseInfo = $null) {
+    if ($null -ne $ReleaseInfo) { $script:LatestReleaseInfo = $ReleaseInfo }
+    $info = $script:LatestReleaseInfo
+    if ($null -ne $info -and $info.ok -and $info.hasUpdate) {
+        $lbl = if ($info.tag) { $info.tag } else { "v$($info.version)" }
+        $btnVersionUpdate.Text = T 'UpdateBadgeNew' @($lbl)
+        $btnVersionUpdate.StatusTone = 1
+        $btnVersionUpdate.Width = Dpx 98
+        $script:UiToolTip.SetToolTip($btnVersionUpdate, (T 'UpdateTipAvail' @($lbl)))
+    } else {
+        $btnVersionUpdate.Text = "v$($script:AppVersion)"
+        $btnVersionUpdate.StatusTone = 0
+        $btnVersionUpdate.Width = Dpx 68
+        $script:UiToolTip.SetToolTip($btnVersionUpdate, (T 'UpdateTipCurrent' @($script:AppVersion)))
+    }
+}
+
+function Copy-StagedUpdateFiles([string]$StageDir, [string]$InstallDir) {
+    $srcRoot = $StageDir
+    if (-not (Test-Path -LiteralPath (Join-Path $srcRoot 'CSGO2CS2.ps1') -PathType Leaf)) {
+        $subDirs = @(Get-ChildItem -LiteralPath $StageDir -Directory -ErrorAction SilentlyContinue)
+        if ($subDirs.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $subDirs[0].FullName 'CSGO2CS2.ps1') -PathType Leaf)) {
+            $srcRoot = $subDirs[0].FullName
+        }
+    }
+    foreach ($req in @('CSGO2CS2.exe', 'CSGO2CS2.ps1')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $srcRoot $req) -PathType Leaf)) {
+            throw "Update package missing required file: $req"
+        }
+    }
+    $copied = 0
+    $rootFiles = @('CSGO2CS2.exe', 'CSGO2CS2.ps1', 'Launcher.cs', 'Start.bat', 'build-launcher.ps1', 'package.json', 'README.md', 'LICENSE', '.gitignore')
+    foreach ($rf in $rootFiles) {
+        $s = Join-Path $srcRoot $rf
+        if (Test-Path -LiteralPath $s -PathType Leaf) {
+            Copy-Item -LiteralPath $s -Destination (Join-Path $InstallDir $rf) -Force
+            $copied++
+        }
+    }
+    $dirSpecs = @(
+        @{ Rel = 'assets'; Filter = '*' },
+        @{ Rel = 'src'; Filter = '*.js' },
+        @{ Rel = 'dist'; Filter = '*.bundle.js' },
+        @{ Rel = 'tools'; Filter = 'cs2-replay-env.ps1' },
+        @{ Rel = 'tools'; Filter = 'bundle-js.js' },
+        @{ Rel = 'tools\cs2-director-plugin'; Filter = '*.cs' },
+        @{ Rel = 'tools\cs2-director-plugin'; Filter = '*.csproj' }
+    )
+    foreach ($sp in $dirSpecs) {
+        $sDir = Join-Path $srcRoot $sp.Rel
+        if (-not (Test-Path -LiteralPath $sDir -PathType Container)) { continue }
+        $dDir = New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir $sp.Rel)
+        foreach ($f in @(Get-ChildItem -LiteralPath $sDir -Filter $sp.Filter -File -ErrorAction SilentlyContinue)) {
+            Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $dDir.FullName $f.Name) -Force
+            $copied++
+        }
+    }
+    return $copied
+}
+
+function Stop-BackgroundUpdateCheck {
+    $st = $script:UpdateCheckState
+    if ($null -eq $st) { return }
+    $script:UpdateCheckState = $null
+    try { if ($st.Timer) { $st.Timer.Stop(); $st.Timer.Dispose() } } catch {}
+    try { if ($st.Ps) { $st.Ps.Stop(); $st.Ps.Dispose() } } catch {}
+}
+
+function Start-BackgroundUpdateCheck {
+    if ($ValidateUi) { return }
+    Stop-BackgroundUpdateCheck
+    try {
+        $ps = [System.Management.Automation.PowerShell]::Create()
+        $url = "https://api.github.com/repos/$($script:GitHubRepo)/releases/latest"
+        $ua  = "CSGO2CS2/$($script:AppVersion)"
+        [void]$ps.AddScript($script:FetchReleaseJsonScript.ToString()).AddArgument($url).AddArgument($ua).AddArgument(6)
+        $iar = $ps.BeginInvoke()
+        $tmr = New-Object Windows.Forms.Timer
+        $tmr.Interval = 350
+        $state = [pscustomobject]@{ Ps = $ps; Handle = $iar; Timer = $tmr; Started = (Get-Date) }
+        $script:UpdateCheckState = $state
+        $tmr.Add_Tick({
+            $st = $script:UpdateCheckState
+            if ($null -eq $st) { return }
+            $elapsed = ((Get-Date) - $st.Started).TotalSeconds
+            if ((-not $st.Handle.IsCompleted) -and ($elapsed -lt 10.0)) { return }
+            try {
+                if ($st.Handle.IsCompleted) {
+                    $raw = $st.Ps.EndInvoke($st.Handle) | Select-Object -First 1
+                    $info = Convert-ReleaseResponseToInfo $raw
+                    if ($info.ok) {
+                        Sync-VersionUpdateBadge $info
+                        if ($info.hasUpdate) {
+                            Add-Log "Update available: $($info.tag) -> $($info.htmlUrl)"
+                        }
+                    }
+                }
+            } catch {} finally {
+                Stop-BackgroundUpdateCheck
+            }
+        })
+        $tmr.Start()
+    } catch {}
+}
+
+function Show-AppUpdateDialog([Windows.Forms.IWin32Window]$Owner = $null, $MockReleaseInfo = $null, [scriptblock]$ValidationHook = $null) {
+    $dlg = New-Object Windows.Forms.Form
+    $dlg.Text = T 'UpdateDlgTitle'
+    if ($null -ne $script:AppIcon) { $dlg.Icon = $script:AppIcon }
+    $dlg.FormBorderStyle = [Windows.Forms.FormBorderStyle]::FixedDialog
+    $dlg.StartPosition = [Windows.Forms.FormStartPosition]::CenterParent
+    $dlg.ClientSize = New-Object Drawing.Size((Dpx 580), (Dpx 440))
+    $dlg.MinimizeBox = $false; $dlg.MaximizeBox = $false; $dlg.ShowInTaskbar = $false
+    $dlg.BackColor = $script:Theme.Background; $dlg.ForeColor = $script:Theme.Text
+
+    $topCard = New-Panel $dlg (Dpx 18) (Dpx 16) (Dpx 544) (Dpx 72) $script:Theme.Card
+    $lblStatus = New-Label $topCard (T 'UpdateChecking') (Dpx 14) (Dpx 12) (Dpx 516) (Dpx 24) -FontSize 9.75 -Style ([Drawing.FontStyle]::Bold)
+    $lblVerSub = New-Label $topCard "$(T 'UpdateCurVer') v$($script:AppVersion)" (Dpx 14) (Dpx 38) (Dpx 516) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
+
+    $notesCard = New-Panel $dlg (Dpx 18) (Dpx 98) (Dpx 544) (Dpx 212) $script:Theme.Input
+    $txtNotes = New-Object Windows.Forms.TextBox
+    $txtNotes.Location = New-Object Drawing.Point((Dpx 12), (Dpx 10))
+    $txtNotes.Size = New-Object Drawing.Size((Dpx 520), (Dpx 192))
+    $txtNotes.Multiline = $true; $txtNotes.ReadOnly = $true; $txtNotes.ScrollBars = 'Vertical'; $txtNotes.BorderStyle = 'None'
+    $txtNotes.BackColor = $script:Theme.Input; $txtNotes.ForeColor = $script:Theme.Text
+    $txtNotes.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8.75)
+    $notesCard.Controls.Add($txtNotes)
+
+    [void](New-Label $dlg (T 'UpdatePreserveNote') (Dpx 18) (Dpx 318) (Dpx 544) (Dpx 22) -FontSize 8.25 -Color $script:Theme.Muted)
+
+    $lblProg = New-Label $dlg '' (Dpx 18) (Dpx 342) (Dpx 544) (Dpx 20) -FontSize 8.25 -Color $script:Theme.Muted
+    $upTrackFill = if ($script:ThemeMode -eq 'dark') { [Drawing.Color]::FromArgb(24, 34, 52) } else { [Drawing.Color]::FromArgb(226, 232, 240) }
+    $upTrackBdr  = if ($script:ThemeMode -eq 'dark') { [Drawing.Color]::FromArgb(44, 58, 86) } else { [Drawing.Color]::FromArgb(203, 213, 225) }
+    $upTrack = New-Panel $dlg (Dpx 18) (Dpx 366) (Dpx 544) (Dpx 8) $upTrackFill $upTrackBdr
+    $upTrack.CornerRadius = 4
+    $upFill = New-Panel $upTrack 0 0 0 $upTrack.Height $script:Theme.Accent $script:Theme.Accent
+    $upFill.CornerRadius = 4
+    $upFill.Visible = $false
+
+    $btnUpdate   = New-Button $dlg (T 'UpdateNowBtn')        (Dpx 18)  (Dpx 390) (Dpx 188) (Dpx 34) $true
+    $btnRecheck  = New-Button $dlg (T 'UpdateCheckAgainBtn') (Dpx 214) (Dpx 390) (Dpx 110) (Dpx 34) $false
+    $btnOpenGh   = New-Button $dlg (T 'UpdateOpenGitHubBtn') (Dpx 332) (Dpx 390) (Dpx 130) (Dpx 34) $false
+    $btnClose    = New-Button $dlg (T 'UpdateCloseBtn')      (Dpx 470) (Dpx 390) (Dpx 92)  (Dpx 34) $false
+    $btnUpdate.Enabled = $false
+
+    $upState = @{ Info = $MockReleaseInfo; Downloading = $false; Cancel = $false }
+
+    $setUpProgress = {
+        param([int]$Pct, [string]$Text = '')
+        $p = [Math]::Max(0, [Math]::Min(100, $Pct))
+        if ($p -le 0) {
+            $upFill.Visible = $false
+            $upFill.Width = 0
+        } else {
+            $upFill.Visible = $true
+            $upFill.Width = [Math]::Min($upTrack.Width, [Math]::Max((Dpx 6), [int][Math]::Round($upTrack.Width * ($p / 100.0))))
+        }
+        if ($Text) { $lblProg.Text = $Text }
+    }
+
+    $applyInfoToUi = {
+        param($Info)
+        $upState.Info = $Info
+        if ($null -eq $Info -or (-not $Info.ok)) {
+            $err = if ($Info -and $Info.error) { $Info.error } else { 'Unknown error' }
+            $lblStatus.Text = T 'UpdateError' @($err)
+            $lblStatus.ForeColor = $script:Theme.DangerFg
+            $lblVerSub.Text = "$(T 'UpdateCurVer') v$($script:AppVersion)"
+            $txtNotes.Text = ''
+            $btnUpdate.Enabled = $false
+            return
+        }
+        Sync-VersionUpdateBadge $Info
+        $txtNotes.Text = if ([string]::IsNullOrWhiteSpace($Info.body)) { $Info.name } else { $Info.body }
+        $latTag = if ($Info.tag) { $Info.tag } else { "v$($Info.version)" }
+        $lblVerSub.Text = "$(T 'UpdateCurVer') v$($script:AppVersion)   |   $(T 'UpdateNewVer') $latTag"
+        if ($Info.hasUpdate) {
+            $pubStr = if ($Info.publishedAt) { $Info.publishedAt } else { $latTag }
+            $lblStatus.Text = T 'UpdateAvailable' @($latTag, $pubStr)
+            $lblStatus.ForeColor = $script:Theme.SuccessFg
+            if ($null -ne $Info.asset) {
+                $btnUpdate.Enabled = $true
+                $lblProg.Text = "$($Info.asset.name) ($(Format-ByteSize $Info.asset.size))"
+            } else {
+                $btnUpdate.Enabled = $false
+                $lblProg.Text = T 'UpdateNoAsset'
+            }
+        } else {
+            $lblStatus.Text = T 'UpdateUpToDate' @($script:AppVersion)
+            $lblStatus.ForeColor = $script:Theme.Text
+            $btnUpdate.Enabled = $false
+            $lblProg.Text = ''
+        }
+    }
+
+    $runCheck = {
+        if ($upState.Downloading) { return }
+        $btnRecheck.Enabled = $false
+        $btnUpdate.Enabled = $false
+        $lblStatus.Text = T 'UpdateChecking'
+        $lblStatus.ForeColor = $script:Theme.Muted
+        [Windows.Forms.Application]::DoEvents()
+        $res = Get-LatestAppReleaseInfo 8
+        & $applyInfoToUi $res
+        $btnRecheck.Enabled = $true
+    }
+
+    $btnRecheck.Add_Click($runCheck)
+    $btnOpenGh.Add_Click({
+        $u = if ($upState.Info -and $upState.Info.htmlUrl) { $upState.Info.htmlUrl } else { "https://github.com/$($script:GitHubRepo)/releases" }
+        try { Start-Process $u | Out-Null } catch {}
+    })
+    $btnClose.Add_Click({
+        $upState.Cancel = $true
+        $dlg.Close()
+    })
+
+    $btnUpdate.Add_Click({
+        if ($upState.Downloading -or $null -eq $upState.Info -or $null -eq $upState.Info.asset) { return }
+        $asset = $upState.Info.asset
+        $upState.Downloading = $true
+        $upState.Cancel = $false
+        $btnUpdate.Enabled = $false
+        $btnRecheck.Enabled = $false
+
+        $tagClean = ($upState.Info.tag -replace '[^a-zA-Z0-9._-]', '_')
+        if ([string]::IsNullOrWhiteSpace($tagClean)) { $tagClean = 'latest' }
+        $workRoot = Join-Path ([IO.Path]::GetTempPath()) ("csgo2cs2_update_${tagClean}_" + [guid]::NewGuid().ToString('N').Substring(0, 6))
+        $zipPath = Join-Path $workRoot 'release.zip'
+        $stageDir = Join-Path $workRoot 'stage'
+        try {
+            New-Item -ItemType Directory -Force -Path $workRoot, $stageDir | Out-Null
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $req = [Net.HttpWebRequest]::Create($asset.url)
+            $req.Method = 'GET'
+            $req.UserAgent = "CSGO2CS2/$($script:AppVersion)"
+            $req.Timeout = 20000
+            $req.ReadWriteTimeout = 30000
+            $resp = $req.GetResponse()
+            try {
+                [long]$totalBytes = if ($resp.ContentLength -gt 0) { $resp.ContentLength } elseif ($asset.size -gt 0) { $asset.size } else { 0L }
+                $inStream = $resp.GetResponseStream()
+                $outStream = [IO.File]::Create($zipPath)
+                try {
+                    $buf = New-Object byte[] 65536
+                    [long]$readTotal = 0L
+                    $lastUiMs = [Environment]::TickCount
+                    while ($true) {
+                        if ($upState.Cancel) { throw 'Cancelled by user' }
+                        $n = $inStream.Read($buf, 0, $buf.Length)
+                        if ($n -le 0) { break }
+                        $outStream.Write($buf, 0, $n)
+                        $readTotal += $n
+                        $nowMs = [Environment]::TickCount
+                        if (($nowMs - $lastUiMs) -ge 80 -or $n -lt $buf.Length) {
+                            $lastUiMs = $nowMs
+                            $pct = if ($totalBytes -gt 0) { [int][Math]::Min(99, [Math]::Max(1, [Math]::Round($readTotal * 100.0 / $totalBytes))) } else { 50 }
+                            $totStr = if ($totalBytes -gt 0) { Format-ByteSize $totalBytes } else { '...' }
+                            & $setUpProgress $pct (T 'UpdateDownloading' @($asset.name, (Format-ByteSize $readTotal), $totStr))
+                            [Windows.Forms.Application]::DoEvents()
+                        }
+                    }
+                } finally {
+                    $outStream.Dispose()
+                    $inStream.Dispose()
+                }
+            } finally { $resp.Dispose() }
+
+            & $setUpProgress 99 (T 'UpdateVerifying')
+            [Windows.Forms.Application]::DoEvents()
+            $zipArchive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+            try {
+                $entryNames = @($zipArchive.Entries | ForEach-Object { ([string]$_.FullName).Replace('\', '/') })
+                $hasExe = @($entryNames | Where-Object { $_ -match '(^|/)CSGO2CS2\.exe$' }).Count -gt 0
+                $hasPs1 = @($entryNames | Where-Object { $_ -match '(^|/)CSGO2CS2\.ps1$' }).Count -gt 0
+                if (-not ($hasExe -and $hasPs1)) { throw 'Zip verification failed: CSGO2CS2.exe / CSGO2CS2.ps1 not found.' }
+            } finally { $zipArchive.Dispose() }
+
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $stageDir)
+            & $setUpProgress 100 (T 'UpdateApplying')
+            [Windows.Forms.Application]::DoEvents()
+
+            $applyScriptPath = Join-Path $workRoot 'apply-update.ps1'
+            $escStage = $stageDir.Replace("'", "''")
+            $escInst  = $script:Root.Replace("'", "''")
+            $escWork  = $workRoot.Replace("'", "''")
+            $copyFnBody = (Get-Item 'function:Copy-StagedUpdateFiles').Definition
+            $applyLines = @(
+                "`$ErrorActionPreference = 'Stop'",
+                "`$parentPid = $PID",
+                "`$stageDir = '$escStage'",
+                "`$installDir = '$escInst'",
+                "`$workRoot = '$escWork'",
+                "function Copy-StagedUpdateFiles {`r`n$copyFnBody`r`n}",
+                "`$deadline = (Get-Date).AddSeconds(25)",
+                "while ((Get-Date) -lt `$deadline) {",
+                "    `$p = Get-Process -Id `$parentPid -ErrorAction SilentlyContinue",
+                "    if (`$null -eq `$p) { break }",
+                "    Start-Sleep -Milliseconds 250",
+                "}",
+                "Start-Sleep -Milliseconds 350",
+                "`$ok = `$false; `$lastErr = ''",
+                "for (`$try = 0; `$try -lt 12; `$try++) {",
+                "    try {",
+                "        [void](Copy-StagedUpdateFiles `$stageDir `$installDir)",
+                "        `$ok = `$true; break",
+                "    } catch {",
+                "        `$lastErr = `$_.Exception.Message",
+                "        Start-Sleep -Milliseconds 400",
+                "    }",
+                "}",
+                "if (`$ok) {",
+                "    `$exePath = Join-Path `$installDir 'CSGO2CS2.exe'",
+                "    try {",
+                "        Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class UpdShell { [DllImport(""shell32.dll"", CharSet = CharSet.Unicode)] public static extern void SHChangeNotify(int e, int f, IntPtr i1, IntPtr i2); [DllImport(""shell32.dll"", CharSet = CharSet.Unicode)] public static extern void SHChangeNotify(int e, int f, string i1, IntPtr i2); }' -ErrorAction SilentlyContinue",
+                "        [UpdShell]::SHChangeNotify(0x00002000, 0x0005, `$exePath, [IntPtr]::Zero)",
+                "        [UpdShell]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)",
+                "        `$ie = Join-Path `$env:WINDIR 'System32\ie4uinit.exe'",
+                "        if (Test-Path -LiteralPath `$ie -PathType Leaf) { Start-Process -FilePath `$ie -ArgumentList '-show' -WindowStyle Hidden -ErrorAction SilentlyContinue }",
+                "    } catch {}",
+                "    if (Test-Path -LiteralPath `$exePath -PathType Leaf) { Start-Process -FilePath `$exePath -WorkingDirectory `$installDir }",
+                "} else {",
+                "    Add-Type -AssemblyName System.Windows.Forms",
+                "    [System.Windows.Forms.MessageBox]::Show(""Auto-update failed: `$lastErr"", 'CSGO2CS2', 'OK', 'Error') | Out-Null",
+                "}",
+                "try { Remove-Item -LiteralPath `$workRoot -Recurse -Force -ErrorAction SilentlyContinue } catch {}"
+            ) -join "`r`n"
+            [IO.File]::WriteAllText($applyScriptPath, $applyLines, (New-Object Text.UTF8Encoding($false)))
+            Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $applyScriptPath) -WindowStyle Hidden | Out-Null
+            $dlg.DialogResult = [Windows.Forms.DialogResult]::OK
+            $dlg.Close()
+            $form.Close()
+        } catch {
+            $upState.Downloading = $false
+            & $setUpProgress 0 ''
+            $lblStatus.Text = T 'UpdateError' @($_.Exception.Message)
+            $lblStatus.ForeColor = $script:Theme.DangerFg
+            $btnRecheck.Enabled = $true
+            $btnUpdate.Enabled = ($null -ne $upState.Info -and $upState.Info.hasUpdate -and $null -ne $upState.Info.asset)
+            try { if (Test-Path -LiteralPath $workRoot) { Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue } } catch {}
+        }
+    })
+
+    $dlg.CancelButton = $btnClose
+    $dlg.Add_Shown({
+        [CSGO2CS2App.WindowGlass]::Apply($dlg.Handle, ($script:ThemeMode -eq 'dark'))
+        if ($txtNotes.IsHandleCreated) { [CSGO2CS2App.WindowGlass]::ApplyScrollTheme($txtNotes.Handle, ($script:ThemeMode -eq 'dark')) }
+        if ($null -ne $MockReleaseInfo) {
+            & $applyInfoToUi $MockReleaseInfo
+        } elseif ($null -ne $script:LatestReleaseInfo -and $script:LatestReleaseInfo.ok) {
+            & $applyInfoToUi $script:LatestReleaseInfo
+        } elseif ($null -eq $ValidationHook) {
+            & $runCheck
+        }
+        if ($null -ne $ValidationHook) { & $ValidationHook $dlg $lblStatus $lblVerSub $txtNotes $btnUpdate $btnRecheck $btnClose }
+    })
+    $parentWin = if ($null -ne $Owner) { $Owner } else { $form }
+    [void]$dlg.ShowDialog($parentWin); $dlg.Dispose()
+}
+
 function Show-ToolboxDialog([Windows.Forms.IWin32Window]$Owner = $null, [scriptblock]$ValidationHook = $null) {
     $dlg = New-Object Windows.Forms.Form
     $dlg.Text = T 'ToolboxTitle'
@@ -2606,6 +3339,9 @@ function Show-ToolboxDialog([Windows.Forms.IWin32Window]$Owner = $null, [scriptb
     $btnTbCat   = New-Button $dlg (T 'TbTabCatalog') (Dpx 18)  (Dpx 14) (Dpx 156) (Dpx 30) $true
     $btnTbName  = New-Button $dlg (T 'TbTabNaming')  (Dpx 182) (Dpx 14) (Dpx 156) (Dpx 30) $false
     $btnTbCache = New-Button $dlg (T 'TbTabCache')   (Dpx 346) (Dpx 14) (Dpx 156) (Dpx 30) $false
+    $btnTbUpdate = New-Button $dlg (T 'CheckUpdateBtn') (Dpx 18) (Dpx 464) (Dpx 190) (Dpx 32) $false
+    $btnTbUpdate.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left
+    $btnTbUpdate.Add_Click({ Show-AppUpdateDialog $dlg $script:LatestReleaseInfo })
     $btnTbClose = New-Button $dlg (T 'CompleteDoneBtn') (Dpx 614) (Dpx 464) (Dpx 88) (Dpx 32) $true
     $btnTbClose.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Right
     $btnTbClose.DialogResult = [Windows.Forms.DialogResult]::OK
@@ -2952,9 +3688,12 @@ function Get-OutputPaths([string]$SourceDemoPath, [int]$RoundNumber, [string]$Ou
 Load-AppSettings
 
 # ---- Build Main Window ----
-$form = New-Object Windows.Forms.Form
-$form.Text = "CS:GO → CS2 Demo Converter  v$($script:AppVersion)"
+$form = New-Object CSGO2CS2App.ModernForm
+$form.Text = "CSGO2CS2  v$($script:AppVersion)"
 if ($null -ne $script:AppIcon) { $form.Icon = $script:AppIcon }
+$form.HeaderHeightPx = Dpx 64
+$form.ResizeBorderPx = Dpx 6
+$form.FrameBorderColor = $script:Theme.HeaderBorder
 $form.ClientSize = New-Object Drawing.Size((Dpx 1140), (Dpx 760))
 $form.MinimumSize = New-Object Drawing.Size((Dpx 1040), (Dpx 680))
 $form.StartPosition = [Windows.Forms.FormStartPosition]::CenterScreen
@@ -2974,16 +3713,19 @@ if ($ValidateUi) {
     }
 }
 
-# Header Bar (64px)
+# Integrated Unified Header Titlebar (64px)
 $header = New-Panel $form 0 0 (Dpx 1140) (Dpx 64) $script:Theme.Header $script:Theme.HeaderBorder
 $header.BarDockEdge = 1
+$header.IsTitleBar = $true
+$header.ResizeEdgePx = Dpx 6
+$header.DrawOuterSides = $true
 $header.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
-$titleX = Dpx 20
+$titleX = Dpx 16
 $logoRenderImg = if ($null -ne $script:AppLogoImage) { $script:AppLogoImage } elseif ($null -ne $script:AppIcon) { $script:AppIcon.ToBitmap() } else { $null }
 if ($null -ne $logoRenderImg) {
-    $picLogo = New-Object Windows.Forms.PictureBox
-    $picLogo.Location = New-Object Drawing.Point((Dpx 20), (Dpx 13))
-    $picLogo.Size = New-Object Drawing.Size((Dpx 38), (Dpx 38))
+    $picLogo = New-Object CSGO2CS2App.TitlePictureBox
+    $picLogo.Location = New-Object Drawing.Point((Dpx 16), (Dpx 14))
+    $picLogo.Size = New-Object Drawing.Size((Dpx 36), (Dpx 36))
     $picLogo.BackColor = [Drawing.Color]::Transparent
     $picLogo.Add_Paint({
         param($s, $pe)
@@ -2994,26 +3736,90 @@ if ($null -ne $logoRenderImg) {
         $pe.Graphics.DrawImage($logoRenderImg, (New-Object Drawing.Rectangle(0, 0, $s.Width, $s.Height)))
     }.GetNewClosure())
     $header.Controls.Add($picLogo)
-    $titleX = Dpx 68
+    $titleX = Dpx 60
 }
-$lblHeaderTitle = New-Label $header 'CS:GO → CS2 Demo Converter' $titleX (Dpx 11) (Dpx 278) (Dpx 24) -FontSize 11.25 -Style ([Drawing.FontStyle]::Bold)
-$versionPill = New-Panel $header ($titleX + (Dpx 282)) (Dpx 13) (Dpx 50) (Dpx 20) $script:Theme.IndigoPillBg $script:Theme.IndigoPillBorder
-$versionPill.CornerRadius = 6
-[void]$script:SectionBadgePanels.Add($versionPill)
-$lblVersionPill = New-Label $versionPill "v$($script:AppVersion)" 0 0 (Dpx 50) (Dpx 20) -FontSize 7.75 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.IndigoPillFg
-$lblVersionPill.TextAlign = [Drawing.ContentAlignment]::MiddleCenter
-[void]$script:SectionBadgeLabels.Add($lblVersionPill)
-$lblHeaderSub   = New-Label $header (T 'AppSub') $titleX (Dpx 35) (Dpx 480) (Dpx 18) -FontSize 8.25 -Color $script:Theme.Muted
+$lblHeaderTitle = New-Label $header 'CSGO2CS2' $titleX (Dpx 9) (Dpx 140) (Dpx 26) -FontSize 13.0 -Style ([Drawing.FontStyle]::Bold) -Passthrough
+$titleMeasW = [Windows.Forms.TextRenderer]::MeasureText($lblHeaderTitle.Text, $lblHeaderTitle.Font).Width
+$lblHeaderTitle.Width = [Math]::Max((Dpx 116), ($titleMeasW + (Dpx 10)))
+$btnVersionUpdate = New-Button $header "v$($script:AppVersion)" ($titleX + $lblHeaderTitle.Width + (Dpx 6)) (Dpx 11) (Dpx 66) (Dpx 22) $false
+$btnVersionUpdate.Pill = $true
+$btnVersionUpdate.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8, [Drawing.FontStyle]::Bold)
+$script:UiToolTip.SetToolTip($btnVersionUpdate, (T 'UpdateTipCurrent' @($script:AppVersion)))
 
-$btnCs2Path  = New-Button $header (T 'Cs2Ready')   (Dpx 614) (Dpx 17) (Dpx 116) (Dpx 30)
-$btnEnvSetup = New-Button $header (T 'EnvReady')   (Dpx 738) (Dpx 17) (Dpx 126) (Dpx 30)
-$btnToolbox  = New-Button $header (T 'Toolbox')    (Dpx 878) (Dpx 17) (Dpx 84)  (Dpx 30)
-$btnTheme    = New-Button $header $(if ($script:ThemeMode -eq 'dark') { T 'ThemeLight' } else { T 'ThemeDark' }) (Dpx 970) (Dpx 17) (Dpx 88) (Dpx 30)
-$btnLang     = New-Button $header (T 'LangSwitch') (Dpx 1066) (Dpx 17) (Dpx 54) (Dpx 30)
+$capW = Dpx 40
+$capH = [Math]::Max(20, ($header.ClientSize.Height - 2))
+$xWinClose = $header.ClientSize.Width - 1 - $capW
+$xWinMax   = $xWinClose - $capW
+$xWinMin   = $xWinMax - $capW
+$divH = Dpx 26
+$divY = [int](($header.ClientSize.Height - $divH) / 2)
+$divX = $xWinMin - (Dpx 9)
+$headerDivider = New-Panel $header $divX $divY 1 $divH $script:Theme.HeaderBorder $script:Theme.HeaderBorder
+$headerDivider.IsTitleBar = $true
+$headerDivider.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
+
+$wLang = Dpx 48; $xLang = $divX - (Dpx 9) - $wLang
+$wTheme = Dpx 82; $xTheme = $xLang - (Dpx 6) - $wTheme
+$wTool = Dpx 76; $xTool = $xTheme - (Dpx 6) - $wTool
+$wEnv = Dpx 122; $xEnv = $xTool - (Dpx 6) - $wEnv
+$wCs2 = Dpx 116; $xCs2 = $xEnv - (Dpx 6) - $wCs2
+
+$subMaxW = [Math]::Max((Dpx 220), ($xCs2 - $titleX - (Dpx 12)))
+$lblHeaderSub = New-Label $header (T 'AppSub') $titleX (Dpx 36) $subMaxW (Dpx 18) -FontSize 8.25 -Color $script:Theme.Muted -Passthrough
+
+$btnCs2Path  = New-Button $header (T 'Cs2Ready')   $xCs2   (Dpx 17) $wCs2   (Dpx 30)
+$btnEnvSetup = New-Button $header (T 'EnvReady')   $xEnv   (Dpx 17) $wEnv   (Dpx 30)
+$btnToolbox  = New-Button $header (T 'Toolbox')    $xTool  (Dpx 17) $wTool  (Dpx 30)
+$btnTheme    = New-Button $header $(if ($script:ThemeMode -eq 'dark') { T 'ThemeLight' } else { T 'ThemeDark' }) $xTheme (Dpx 17) $wTheme (Dpx 30)
+$btnLang     = New-Button $header (T 'LangSwitch') $xLang  (Dpx 17) $wLang  (Dpx 30)
 foreach ($hb in @($btnCs2Path, $btnEnvSetup, $btnToolbox, $btnTheme, $btnLang)) {
     $hb.Pill = $true
     $hb.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
 }
+
+$btnWinMin = New-Object CSGO2CS2App.WindowCaptionButton
+$btnWinMin.Kind = 0
+$btnWinMin.SetBounds($xWinMin, 1, $capW, $capH)
+$btnWinMin.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
+$btnWinMax = New-Object CSGO2CS2App.WindowCaptionButton
+$btnWinMax.Kind = 1
+$btnWinMax.SetBounds($xWinMax, 1, $capW, $capH)
+$btnWinMax.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
+$btnWinClose = New-Object CSGO2CS2App.WindowCaptionButton
+$btnWinClose.Kind = 2
+$btnWinClose.SetBounds($xWinClose, 1, $capW, $capH)
+$btnWinClose.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
+$header.Controls.AddRange(@($btnWinMin, $btnWinMax, $btnWinClose))
+$script:UiToolTip.SetToolTip($btnWinMin, $(if ($script:Lang -eq 'en') { 'Minimize' } else { '最小化' }))
+$script:UiToolTip.SetToolTip($btnWinMax, $(if ($script:Lang -eq 'en') { 'Maximize / Restore' } else { '最大化 / 还原' }))
+$script:UiToolTip.SetToolTip($btnWinClose, $(if ($script:Lang -eq 'en') { 'Close' } else { '关闭' }))
+
+$btnWinMin.Add_Click({ $form.WindowState = [Windows.Forms.FormWindowState]::Minimized })
+$btnWinMax.Add_Click({
+    $form.WindowState = if ($form.WindowState -eq [Windows.Forms.FormWindowState]::Maximized) {
+        [Windows.Forms.FormWindowState]::Normal
+    } else {
+        [Windows.Forms.FormWindowState]::Maximized
+    }
+})
+$btnWinClose.Add_Click({ $form.Close() })
+$form.Add_Resize({
+    $isMax = ($form.WindowState -eq [Windows.Forms.FormWindowState]::Maximized)
+    $btnWinMax.IsMaximized = $isMax
+    $header.DrawOuterSides = (-not $isMax)
+    if ($null -ne $footerBar) { $footerBar.DrawOuterSides = (-not $isMax) }
+    $topPad = if ($isMax) { 0 } else { 1 }
+    $rightPad = if ($isMax) { 0 } else { 1 }
+    $cw = $btnWinClose.Width
+    $ch = [Math]::Max(20, ($header.ClientSize.Height - $topPad - 1))
+    $xc = $header.ClientSize.Width - $rightPad - $cw
+    $xm = $xc - $cw
+    $xn = $xm - $cw
+    $btnWinClose.SetBounds($xc, $topPad, $cw, $ch)
+    $btnWinMax.SetBounds($xm, $topPad, $cw, $ch)
+    $btnWinMin.SetBounds($xn, $topPad, $cw, $ch)
+    $form.Invalidate()
+})
 
 # Top Prominent TrueView Reminder Strip
 $tvBanner = New-Panel $form (Dpx 20) (Dpx 74) (Dpx 1100) (Dpx 36) $script:Theme.WarnBg $script:Theme.WarnBorder
@@ -3295,6 +4101,8 @@ $logDrawerPanel.Controls.Add($txtLog)
 # Docked Bottom Status Footer Bar (40px)
 $footerBar = New-Panel $form 0 (Dpx 720) (Dpx 1140) (Dpx 40) $script:Theme.Header $script:Theme.HeaderBorder
 $footerBar.BarDockEdge = 2
+$footerBar.ResizeEdgePx = Dpx 6
+$footerBar.DrawOuterSides = $true
 $footerBar.Anchor = [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left -bor [Windows.Forms.AnchorStyles]::Right
 
 $lblProgDot = New-Panel $footerBar (Dpx 22) (Dpx 16) (Dpx 8) (Dpx 8) $script:Theme.SuccessFg $script:Theme.SuccessFg
@@ -3601,10 +4409,14 @@ function Refresh-MapWarningAndStatus {
 function Apply-UiTheme {
     $form.BackColor = $script:Theme.Background
     $form.ForeColor = $script:Theme.Text
-    [CSGO2CS2App.WindowGlass]::Apply($form.Handle, ($script:ThemeMode -eq 'dark'))
+    $form.FrameBorderColor = $script:Theme.HeaderBorder
+    [CSGO2CS2App.WindowGlass]::ApplyFramelessShadow($form.Handle, ($script:ThemeMode -eq 'dark'))
 
     $header.FillColor = $script:Theme.Header
     $header.BorderColor = $script:Theme.HeaderBorder
+    $headerDivider.FillColor = $script:Theme.HeaderBorder
+    $headerDivider.BorderColor = $script:Theme.HeaderBorder
+    $btnWinMin.Invalidate(); $btnWinMax.Invalidate(); $btnWinClose.Invalidate()
     $footerBar.FillColor = $script:Theme.Header
     $footerBar.BorderColor = $script:Theme.HeaderBorder
     $lblProgDot.FillColor = $script:Theme.SuccessFg; $lblProgDot.BorderColor = $script:Theme.SuccessFg
@@ -3873,6 +4685,9 @@ function Apply-UiLanguage {
     $btnToolbox.Text = T 'Toolbox'
     $btnTheme.Text = if ($script:ThemeMode -eq 'dark') { T 'ThemeLight' } else { T 'ThemeDark' }
     $btnLang.Text = T 'LangSwitch'
+    $script:UiToolTip.SetToolTip($btnWinMin, $(if ($script:Lang -eq 'en') { 'Minimize' } else { '最小化' }))
+    $script:UiToolTip.SetToolTip($btnWinMax, $(if ($script:Lang -eq 'en') { 'Maximize / Restore' } else { '最大化 / 还原' }))
+    $script:UiToolTip.SetToolTip($btnWinClose, $(if ($script:Lang -eq 'en') { 'Close' } else { '关闭' }))
     $lblTvBanner.Text = T 'TvBanner'
     $btnCopyPredict.Text = T 'CopyPredict'
     $lblSec01.Text = T 'Sec01'
@@ -3951,6 +4766,7 @@ function Apply-UiLanguage {
     Refresh-AvatarSummaryLabel
     Refresh-MapWarningAndStatus
     Update-ConvertButtonLabel
+    Sync-VersionUpdateBadge $script:LatestReleaseInfo
 }
 
 function Invoke-ParseSelectedDemo([string]$DemoPath) {
@@ -4601,6 +5417,9 @@ $btnEnvSetup.Add_Click({
         [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Failed') | Out-Null
     } finally { Set-ConvertUiBusy $false }
 })
+$btnVersionUpdate.Add_Click({
+    Show-AppUpdateDialog $form $script:LatestReleaseInfo
+})
 $btnToolbox.Add_Click({
     [void](Show-ToolboxDialog $form)
     Refresh-MapWarningAndStatus
@@ -4651,12 +5470,19 @@ if ($ValidateUi) {
                 Apply-UiTheme
             }
             Update-RightCardLayout
-            [CSGO2CS2App.WindowGlass]::Apply($form.Handle, ($script:ThemeMode -eq 'dark'))
+            [CSGO2CS2App.WindowGlass]::ApplyFramelessShadow($form.Handle, ($script:ThemeMode -eq 'dark'))
 
-            # 0. Verify Icon, PNG Logo, Version Title, JS Bundles, DPI Controls, Live Theme & Bilingual Toggles
+            # 0. Verify Icon, PNG Logo, Version Title, Unified Titlebar, JS Bundles, DPI Controls, Live Theme & Bilingual Toggles
             if ($null -eq $form.Icon) { throw 'Custom application icon failed to load.' }
             if ($null -eq $script:AppLogoImage) { throw 'PNG app logo failed to load.' }
-            if ($form.Text -notmatch [regex]::Escape($script:AppVersion)) { throw "Window title missing version: $($form.Text)" }
+            if (-not ($form -is [CSGO2CS2App.ModernForm])) { throw 'Main form must use ModernForm.' }
+            if (-not $header.IsTitleBar -or -not $btnWinMin.Visible -or -not $btnWinMax.Visible -or -not $btnWinClose.Visible) { throw 'Unified caption buttons or titlebar missing.' }
+            if ($form.Text -notmatch '^CSGO2CS2\s+v' -or $form.Text -notmatch [regex]::Escape($script:AppVersion)) { throw "Window title brand/version mismatch: $($form.Text)" }
+            if ($lblHeaderTitle.Text -ne 'CSGO2CS2') { throw "Header title brand mismatch: $($lblHeaderTitle.Text)" }
+            if ($btnVersionUpdate.Text -notmatch [regex]::Escape($script:AppVersion)) { throw "Version pill mismatch: $($btnVersionUpdate.Text)" }
+            if (($btnVersionUpdate.Right + (Dpx 12)) -ge $btnCs2Path.Left -or $btnLang.Right -ge $btnWinMin.Left) {
+                throw "Header overlap detected: verR=$($btnVersionUpdate.Right) cs2L=$($btnCs2Path.Left) langR=$($btnLang.Right) minL=$($btnWinMin.Left)"
+            }
             if ($cmbTargetMap.Height -lt (Dpx 28) -or $cmbPlayer.Height -lt (Dpx 28)) { throw "ComboBox height too small: map=$($cmbTargetMap.Height) player=$($cmbPlayer.Height)" }
             $bParse = Resolve-JsScript 'parse-csgo-demo'
             $bExp   = Resolve-JsScript 'export-csgo-to-dtr'
@@ -4878,6 +5704,56 @@ if ($ValidateUi) {
             $sRes = Invoke-ProcessStreaming 'cmd.exe' @('/c', 'echo STREAM_OK_1&echo STREAM_OK_2') 15 { param($ln, $isErr) [void]$streamLines.Add($ln) }
             if ($sRes.exitCode -ne 0 -or $streamLines.Count -lt 2) { throw "Live streaming check failed: count=$($streamLines.Count)" }
 
+            # 6. Verify Online Updater SemVer, Asset Picker, Mock Dialog & Cache-Preserving Stage Copy
+            if ((Compare-AppSemVer '1.1.5' '1.1.4') -le 0 -or (Compare-AppSemVer 'v1.2.0' '1.1.9') -le 0 -or (Compare-AppSemVer '1.1.5' 'v1.1.5') -ne 0 -or (Compare-AppSemVer '1.1.4' '1.1.5') -ge 0) {
+                throw 'Compare-AppSemVer failed assertion.'
+            }
+            $mockRawRel = [pscustomobject]@{
+                tag_name = 'v9.9.9'
+                name = 'CSGO2CS2 v9.9.9'
+                body = "Mock update notes line 1`nMock update notes line 2"
+                published_at = '2027-01-01T08:00:00Z'
+                html_url = "https://github.com/$($script:GitHubRepo)/releases/tag/v9.9.9"
+                assets = @(
+                    [pscustomobject]@{ name = 'source.zip'; browser_download_url = 'https://example.com/src.zip'; size = 100 },
+                    [pscustomobject]@{ name = 'CSGO2CS2-Demo-Converter-v9.9.9-win64.zip'; browser_download_url = 'https://example.com/win64.zip'; size = 1234567 }
+                )
+            }
+            $pickedAsset = Select-ReleaseZipAsset $mockRawRel
+            if ($null -eq $pickedAsset -or $pickedAsset.name -ne 'CSGO2CS2-Demo-Converter-v9.9.9-win64.zip') {
+                throw "Select-ReleaseZipAsset mismatch: $($pickedAsset.name)"
+            }
+            $mockParsedRel = Convert-ReleaseResponseToInfo ([pscustomobject]@{ ok = $true; json = ($mockRawRel | ConvertTo-Json -Depth 4); error = '' })
+            if (-not $mockParsedRel.ok -or -not $mockParsedRel.hasUpdate -or $mockParsedRel.asset.name -ne 'CSGO2CS2-Demo-Converter-v9.9.9-win64.zip') {
+                throw 'Convert-ReleaseResponseToInfo mismatch.'
+            }
+            Show-AppUpdateDialog $form $mockParsedRel {
+                param($d,$lblSt,$lblSub,$txtN,$bUp,$bRe,$bCl)
+                if (-not $bUp.Enabled -or ($txtN.Text -notmatch 'Mock update notes') -or ($lblSub.Text -notmatch 'v9\.9\.9')) {
+                    throw "Show-AppUpdateDialog check failed: en=$($bUp.Enabled) sub=$($lblSub.Text)"
+                }
+                $bCl.PerformClick()
+            }
+            $updSandbox = Join-Path ([IO.Path]::GetTempPath()) ('csgo2cs2_updsb_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            try {
+                $sbStage = Join-Path $updSandbox 'stage\inner'
+                $sbInst  = Join-Path $updSandbox 'install'
+                New-Item -ItemType Directory -Force -Path (Join-Path $sbStage 'assets'), (Join-Path $sbInst 'assets'), (Join-Path $sbInst 'tools\cs2-replay-cache') | Out-Null
+                [IO.File]::WriteAllText((Join-Path $sbStage 'CSGO2CS2.exe'), 'NEW_EXE')
+                [IO.File]::WriteAllText((Join-Path $sbStage 'CSGO2CS2.ps1'), 'NEW_PS1')
+                [IO.File]::WriteAllText((Join-Path $sbStage 'assets\csgo2cs2-icon.png'), 'NEW_ICON')
+                [IO.File]::WriteAllText((Join-Path $sbInst 'CSGO2CS2.exe'), 'OLD_EXE')
+                [IO.File]::WriteAllText((Join-Path $sbInst 'CSGO2CS2.ps1'), 'OLD_PS1')
+                [IO.File]::WriteAllText((Join-Path $sbInst 'settings.json'), 'KEEP_SETTINGS')
+                [IO.File]::WriteAllText((Join-Path $sbInst 'tools\cs2-replay-cache\sentinel.txt'), 'KEEP_CACHE')
+                $nCopied = Copy-StagedUpdateFiles (Join-Path $updSandbox 'stage') $sbInst
+                if ($nCopied -lt 3 -or ([IO.File]::ReadAllText((Join-Path $sbInst 'CSGO2CS2.ps1')) -ne 'NEW_PS1') -or ([IO.File]::ReadAllText((Join-Path $sbInst 'settings.json')) -ne 'KEEP_SETTINGS') -or ([IO.File]::ReadAllText((Join-Path $sbInst 'tools\cs2-replay-cache\sentinel.txt')) -ne 'KEEP_CACHE')) {
+                    throw 'Copy-StagedUpdateFiles sandbox verification failed.'
+                }
+            } finally {
+                Remove-Item -LiteralPath $updSandbox -Recurse -Force -ErrorAction SilentlyContinue
+            }
+
             $script:ValidateOkMsg = "UI validation OK v$($script:AppVersion): rounds=$($roundList.Items.Count) r14=$($roundList.Items[0].HighlightTag) r22=$($r22Item.HighlightTag)+$($r22Item.ClutchTag) bundle=$(Split-Path $bParse -Leaf) stream=$($streamLines.Count)"
         } catch {
             $script:ValidateFailErr = $_.Exception.ToString()
@@ -4894,13 +5770,17 @@ if ($ValidateUi) {
 } else {
     $form.Add_Shown({
         Update-RightCardLayout
-        [CSGO2CS2App.WindowGlass]::Apply($form.Handle, ($script:ThemeMode -eq 'dark'))
+        [CSGO2CS2App.WindowGlass]::ApplyFramelessShadow($form.Handle, ($script:ThemeMode -eq 'dark'))
         Ensure-NodeAndDependenciesReady
         Test-StartupGameInfoGuard
         if (-not [string]::IsNullOrWhiteSpace($DemoPath) -and (Test-Path -LiteralPath $DemoPath -PathType Leaf)) {
             $txtDemo.Text = $DemoPath
             Invoke-ParseSelectedDemo $DemoPath
         }
+        Start-BackgroundUpdateCheck
+    })
+    $form.Add_FormClosing({
+        Stop-BackgroundUpdateCheck
     })
 }
 

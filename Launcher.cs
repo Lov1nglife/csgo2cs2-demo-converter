@@ -7,11 +7,11 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("CSGO2CS2 Demo Converter")]
-[assembly: AssemblyProduct("CSGO2CS2 Demo Converter")]
-[assembly: AssemblyDescription("Standalone CS:GO (Source 1) to CS2 .dem converter")]
-[assembly: AssemblyVersion("1.1.4.0")]
-[assembly: AssemblyFileVersion("1.1.4.0")]
+[assembly: AssemblyTitle("CSGO2CS2")]
+[assembly: AssemblyProduct("CSGO2CS2")]
+[assembly: AssemblyDescription("CS:GO (Source 1) to CS2 .dem converter")]
+[assembly: AssemblyVersion("1.1.5.0")]
+[assembly: AssemblyFileVersion("1.1.5.0")]
 
 internal static class Launcher
 {
@@ -25,7 +25,7 @@ internal static class Launcher
 
         if (!File.Exists(script))
         {
-            MessageBox.Show("CSGO2CS2.ps1 was not found.", "CSGO2CS2 Demo Converter", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show("CSGO2CS2.ps1 was not found.", "CSGO2CS2", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
 
@@ -77,7 +77,7 @@ internal static class Launcher
         catch (Exception ex)
         {
             if (validateUi) Console.Error.WriteLine(ex.ToString());
-            else MessageBox.Show("Could not start CSGO2CS2 Demo Converter:\r\n" + ex.Message, "CSGO2CS2 Demo Converter", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            else MessageBox.Show("Could not start CSGO2CS2:\r\n" + ex.Message, "CSGO2CS2", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }

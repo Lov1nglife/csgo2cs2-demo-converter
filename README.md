@@ -1,6 +1,6 @@
-# CS:GO → CS2 Demo Converter
+# CSGO2CS2
 
-将经典 **CS:GO (Source 1)** 比赛 `.dem` 高光回合直接重构并导出为可在 **CS2 (Source 2)** 中原生播放与录制的 `.dem` 文件（Windows 独立工具，无需 HLAE / FFmpeg）。
+> CS:GO (Source 1) → CS2 (Source 2) 比赛 `.dem` 高光重构与原生导出工具（Windows 独立应用，无需 HLAE / FFmpeg）。
 
 > [!IMPORTANT]
 > **观看或录制转换后的 CS2 Demo 时，必须关闭 TrueView：**
@@ -11,11 +11,13 @@
 
 ---
 
-## 核心功能（v1.1.4）
+## 核心功能（v1.1.5）
 
-- **全新外观升级与品牌图标（`v1.1.4`）**：全面重整 `1140×760` 主界面版式与留白，精细调校浅色/深色（`◐ 浅色 / ☾ 深色`）主题配色、全宽贴边页眉/页脚栏、Win32 深色滚动条、高对比度自绘复选框/微调器/进度条与可折叠运行日志抽屉；更换高清去白边自定义应用图标（`assets/csgo2cs2.ico` & `assets/csgo2cs2-icon.png`）。
-- **回合残局与单杀显示修复（`v1.1.4`）**：优先展示回合内最大残局徽章（`1v4` 不再被最后一杀覆盖为 `1v1`），自动美化武器短名（`Karambit`、`AWP` 等），并修复 PowerShell 5.1 单杀回合计数缺失问题（正常显示 `1杀 · ...`）。
-- **CS:GO → CS2 刀杀全链路修复（`v1.1.4`）**：自动为 CS:GO 不记录 `weapon_fire` 的右键重刺补充合成 `IN_ATTACK2` 按键与 `fireActions`（`secondary`），将近战动作纳入 `CsgoHighlightDirector` 冷却夹紧（`FIRE_CLAMP`/`SEC_CLAMP` 放宽至 24 tick，避免切刀冷却吞掉首刀），放宽近战原生伤害判定窗口并改用 `Weapon_Knife.Hit` / `Weapon_Knife.Stab` 兜底音效；当 `CsgoHighlightDirectorPlugin.cs` 更新时自动重编译服务端插件 DLL。
+- **精简品牌、CT/T 主题图标、一体化顶栏与软件内在线更新（`v1.1.5`）**：
+  - 软件标题精简为 **`CSGO2CS2`**（保留 `CSGO2CS2.exe` 文件名兼容老版本直接升级），更换为 **CT 警蓝 + T 匪黄双播放键**自定义高清图标（编译与升级后自动刷新 Windows 图标缓存），并支持 `build-launcher.ps1` 在旧程序被占用时同卷安全替换 `.exe`。
+  - 升级为 **一体化无冗余顶栏**（将系统原生标题栏与应用内顶栏合二为一，集成自绘 `— □ ✕` 窗口控制按钮，完整保留顶部拖拽、双击最大化与边缘缩放，任务栏与 `Alt+Tab` 图标/标题不变）。
+  - 新增 **软件内一键在线更新**：启动时后台静默检测 GitHub Releases 新版本，支持点击顶栏版本胶囊或「工具箱 → 检查软件更新…」查看更新日志并一键下载 Zip、校验完整性、保留用户设置/头像/地图缓存自动覆盖升级并重启。
+- **全新外观设计与刀杀全链路原生还原（`v1.1.4`）**：`1140×760` 宽松浅色/深色主题、峰值残局徽章（`1v4`）与单杀修复、CS:GO → CS2 近战右键重刺（`IN_ATTACK2`）与冷却夹紧/音效全链路原生还原，以及 `CsgoHighlightDirectorPlugin.cs` 源码升级自动重编译机制。
 - **Phase 2 `NativeCommandError` 热修复（`v1.1.3`）**：修复独立打包版在 Phase 2 重烘焙/图名回写时因 `dist\export-csgo-to-dtr.bundle.js` 输出 Node.js `[DEP0005] DeprecationWarning` 到 `stderr`、在 Windows PowerShell 5.1 `$ErrorActionPreference = 'Stop'` 下误触发 `NativeCommandError` 导致退出码 `1` 失败的问题；同时在 `--rebake-dtr` / `--patch-dtr-map` 子命令下改为按需懒加载 `demofile`。
 
 - **开箱即用独立包（免 `npm install`）**：Release 已通过 `esbuild` 将解析与导出脚本预打包至 `dist/*.bundle.js`，内置多分辨率图标，解压后双击 `CSGO2CS2.exe` 或 `Start.bat` 即可启动（本地只需 Node.js 与 CS2）；支持直接把 `.dem` 拖到 `CSGO2CS2.exe` / `Start.bat` 上自动载入。
@@ -37,7 +39,7 @@
 ## 快速开始
 
 ### 方式一：直接下载 Release（推荐，免 `npm install`）
-1. 前往 [Releases](https://github.com/Lov1nglife/csgo2cs2-demo-converter/releases) 下载最新版 `CSGO2CS2-Demo-Converter-v1.1.4-win64.zip` 并解压。
+1. 前往 [Releases](https://github.com/Lov1nglife/csgo2cs2-demo-converter/releases) 下载最新版 `CSGO2CS2-Demo-Converter-v1.1.5-win64.zip` 并解压。
 2. 确保本机已安装 [Node.js LTS](https://nodejs.org/) 与 **Counter-Strike 2**。
 3. 双击运行 **`CSGO2CS2.exe`** 或 **`Start.bat`**（也可以直接把 `.dem` 文件拖到 `CSGO2CS2.exe` / `Start.bat` 图标上快速载入）。
 
@@ -77,9 +79,13 @@ npm run build:js       # 生成 dist/*.bundle.js
 
 ## English Summary
 
-**CS:GO → CS2 Demo Converter (v1.1.4)** is a standalone Windows GUI + CLI pipeline to convert **CS:GO (Source 1)** demo rounds and highlight clips into playable **CS2 (Source 2)** `.dem` files.
+**CSGO2CS2 (v1.1.5)** is a standalone Windows GUI + CLI pipeline to convert **CS:GO (Source 1)** demo rounds and highlight clips into playable **CS2 (Source 2)** `.dem` files.
 
 - **Important when watching converted demos in CS2**: Always run **`cl_demo_predict 0`** in the CS2 console before `playdemo` to disable client-side TrueView prediction (converted CSTV bot-replay demos do not carry client `UserCmd` streams; leaving `cl_demo_predict 1` enabled causes flickering and broken first-person view/animations). Or simply click **"Play in CS2 Now"** after export.
+- **What's New in v1.1.5**:
+  - **CT Blue + T Yellow Brand Icon & Shorter App Name**: Rebranded header/title to **`CSGO2CS2`** (keeping `CSGO2CS2.exe` for seamless upgrades), replaced the app icon with a CT-Blue + T-Yellow double play-triangle icon plus automatic Windows icon-cache refresh, and added lock-safe same-volume EXE swap in `build-launcher.ps1`.
+  - **Unified Integrated Titlebar**: Replaced the duplicate OS + in-app header bars with a single `ModernForm` integrated titlebar (`WM_NCCALCSIZE`/`WM_NCHITTEST` + vector `— □ ✕` caption buttons), preserving native drag, Aero Snap, and crisp 1px outer borders.
+  - **In-App Online Updater**: Silent startup check against GitHub Releases, clickable version/update pill in the header & Toolbox trigger, release notes viewer, and one-click verified download + restart updater that preserves `settings.json`, custom avatars, and map caches.
 - **What's New in v1.1.4**:
   - **UI Redesign & New Brand Icon**: Modernized spacious `1140×760` layout with refined Light/Dark themes (`◐ Light / ☾ Dark`), full-bleed header/footer dividers, dark-mode Win32 scrollbars, crisp checkboxes/steppers/progress track, collapsible log drawer, and a crisp halo-free custom icon (`assets/csgo2cs2.ico` & `assets/csgo2cs2-icon.png`).
   - **Clutch & Round Display Fixes**: `Get-BestClutchBadge` shows peak round clutch (`1v4` instead of final `1v1`), cleans weapon display names (`Karambit`, `AWP`, etc.), and fixes PowerShell 5.1 1-element array unrolling so single-kill rounds cleanly display `1K` / `1杀`.
