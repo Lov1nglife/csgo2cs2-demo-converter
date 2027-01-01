@@ -11,8 +11,13 @@
 
 ---
 
-## 核心功能（v1.1.5）
+## 核心功能（v1.1.6）
 
+- **通用武器物理/换皮还原与防死亡转身（`v1.1.6`）**：
+  - **通用同武器 / 跨武器换枪皮肤切换**：构建完整武器皮肤时间线（`weaponCosmeticTimeline`），在 `OnGiveNamedItemPre`/`Post` 中通过原生 `CEconItemView` 实时覆写皮肤、磨损、模板、贴纸与改名牌，并支持后台持刀状态下换同款枪自动同步（`ProcessHolsteredCosmeticSwaps`）。
+  - **通用地面武器落点对齐（`groundWeaponAligns`）**：采集 CS:GO 掉落与死后掉落武器稳定静止落点并自动跳过回合末未落地的空中武器，结合 CS2 烘焙地面高程精准归位，避免拾取前武器因 CS2 物理弹跳偏离原位。
+  - **通用后台武器丢弃与防自动切枪**：运行时从 `DropActivePlayerWeapon` 机器码动态解析 `CCSPlayer_WeaponServices::DropWeapon` 虚表槽位抛出后台武器并附带 CS:GO 抛物线初速；拾取替换武器期间通过 `DisableAutoDeploy` 保护当前手持武器（如爪子刀）不被强制切枪。
+  - **通用死亡瞬间防 180° 转身**：在击杀前同步 `CCSBot` 内部瞄准朝向，并在 `OnServerPostEntityThink` 短窗内锁回受害者死亡真实视角与朝向，消除 `native_hit` 释放槽位后 `CCSBot` 写回出生点旧朝向造成的瞬间转身问题。
 - **精简品牌、CT/T 主题图标、一体化顶栏与软件内在线更新（`v1.1.5`）**：
   - 软件标题精简为 **`CSGO2CS2`**（保留 `CSGO2CS2.exe` 文件名兼容老版本直接升级），更换为 **CT 警蓝 + T 匪黄双播放键**自定义高清图标（编译与升级后自动刷新 Windows 图标缓存），并支持 `build-launcher.ps1` 在旧程序被占用时同卷安全替换 `.exe`。
   - 升级为 **一体化无冗余顶栏**（将系统原生标题栏与应用内顶栏合二为一，集成自绘 `— □ ✕` 窗口控制按钮，完整保留顶部拖拽、双击最大化与边缘缩放，任务栏与 `Alt+Tab` 图标/标题不变）。
@@ -39,7 +44,7 @@
 ## 快速开始
 
 ### 方式一：直接下载 Release（推荐，免 `npm install`）
-1. 前往 [Releases](https://github.com/Lov1nglife/csgo2cs2-demo-converter/releases) 下载最新版 `CSGO2CS2-Demo-Converter-v1.1.5-win64.zip` 并解压。
+1. 前往 [Releases](https://github.com/Lov1nglife/csgo2cs2-demo-converter/releases) 下载最新版 `CSGO2CS2-Demo-Converter-v1.1.6-win64.zip` 并解压。
 2. 确保本机已安装 [Node.js LTS](https://nodejs.org/) 与 **Counter-Strike 2**。
 3. 双击运行 **`CSGO2CS2.exe`** 或 **`Start.bat`**（也可以直接把 `.dem` 文件拖到 `CSGO2CS2.exe` / `Start.bat` 图标上快速载入）。
 
@@ -79,9 +84,14 @@ npm run build:js       # 生成 dist/*.bundle.js
 
 ## English Summary
 
-**CSGO2CS2 (v1.1.5)** is a standalone Windows GUI + CLI pipeline to convert **CS:GO (Source 1)** demo rounds and highlight clips into playable **CS2 (Source 2)** `.dem` files.
+**CSGO2CS2 (v1.1.6)** is a standalone Windows GUI + CLI pipeline to convert **CS:GO (Source 1)** demo rounds and highlight clips into playable **CS2 (Source 2)** `.dem` files.
 
 - **Important when watching converted demos in CS2**: Always run **`cl_demo_predict 0`** in the CS2 console before `playdemo` to disable client-side TrueView prediction (converted CSTV bot-replay demos do not carry client `UserCmd` streams; leaving `cl_demo_predict 1` enabled causes flickering and broken first-person view/animations). Or simply click **"Play in CS2 Now"** after export.
+- **What's New in v1.1.6**:
+  - **Universal Weapon Swap Cosmetic Timeline (`weaponCosmeticTimeline`)**: Captures per-weapon skin/sticker/nametag phase transitions (including same-weapon swaps like one AK-47 skin to another) and applies native `CEconItemView` overrides via `OnGiveNamedItemPre`/`Post`, plus `ProcessHolsteredCosmeticSwaps` when picking up holstered weapons.
+  - **Universal Ground Weapon Rest Alignment (`groundWeaponAligns`)**: Captures settled CS:GO dropped weapon resting positions (skipping unsettled mid-air round-end throws) and aligns unowned CS2 ground weapons using baked CS2 floor Z so dropped rifles/AWPs remain accurately placed for pickups.
+  - **Universal Holstered Weapon Drops & Auto-Deploy Guard**: Dynamically resolves `CCSPlayer_WeaponServices::DropWeapon` from `CCSPlayer_ItemServices_DropActivePlayerWeapon` machine code at runtime to throw holstered weapons with CS:GO initial velocity, while setting `DisableAutoDeploy = true` across replacement `GiveNamedItem` calls so active knives/pistols stay uninterrupted.
+  - **Universal Death-Angle Lock**: Syncs `CCSBot` look angles and locks dying `EyeAngles`/`V_angle`/`DeathEyeAngles`/`SceneNode` rotation across `OnServerPostEntityThink` so `native_hit` slot releases never snap victim ragdolls ~180° back to round-start spawn angles.
 - **What's New in v1.1.5**:
   - **CT Blue + T Yellow Brand Icon & Shorter App Name**: Rebranded header/title to **`CSGO2CS2`** (keeping `CSGO2CS2.exe` for seamless upgrades), replaced the app icon with a CT-Blue + T-Yellow double play-triangle icon plus automatic Windows icon-cache refresh, and added lock-safe same-volume EXE swap in `build-launcher.ps1`.
   - **Unified Integrated Titlebar**: Replaced the duplicate OS + in-app header bars with a single `ModernForm` integrated titlebar (`WM_NCCALCSIZE`/`WM_NCHITTEST` + vector `— □ ✕` caption buttons), preserving native drag, Aero Snap, and crisp 1px outer borders.

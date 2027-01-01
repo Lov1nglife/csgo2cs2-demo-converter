@@ -2010,8 +2010,46 @@ async function parseDemoPass(demoBytes, filterFn, utilityFilterFn = null) {
   const droppedWeaponsRaw = [];
   const worldWeaponActiveTracks = new Map();
   const worldWeaponFlights = [];
+  const entityWeaponDrops = [];
+  const entityWeaponPickups = [];
+  const worldWeaponRests = [];
+  const entityCosmeticBest = new Map(); // entKey -> { score, data }
+  const weaponInstanceRuns = new Map(); // `${steam64}|${normDef}` -> Array<{ firstTick, lastTick, entKey }>
   let teamNameCt = "";
   let teamNameT = "";
+
+  const flushWorldWeaponRest = (entKey, wt) => {
+    if (!wt || wt.owned || !wt.designer || !Array.isArray(wt.lastPos)) return;
+    const rest = wt.lastPos;
+    const lastT = wt.lastTick ?? wt.firstTick;
+    const rate = demo.tickRate || 128;
+    const minRestTicks = Math.round(rate * 0.125);
+    let landTick = null;
+    const pts = Array.isArray(wt.pts) ? wt.pts : [];
+    for (let pi = pts.length - 1; pi >= 0; pi--) {
+      const p = pts[pi];
+      if (Math.hypot(p[1] - rest[0], p[2] - rest[1]) <= 36 && Math.abs(p[3] - rest[2]) <= 12) {
+        landTick = p[0];
+      } else {
+        break;
+      }
+    }
+    const isSettled = wt.firstSettleTick != null || (landTick != null && (lastT - landTick) >= minRestTicks);
+    if (!isSettled) return;
+    const minSpawnDelay = Math.round(rate * 0.25);
+    const rawSettle = landTick ?? wt.firstSettleTick ?? lastT;
+    const settleTick = Math.min(lastT, Math.max(wt.firstTick + minSpawnDelay, rawSettle));
+    worldWeaponRests.push({
+      firstTick: wt.firstTick,
+      settleTick,
+      lastTick: lastT,
+      def: wt.def | 0,
+      designer: wt.designer,
+      entKey,
+      firstPos: wt.pos0 || rest,
+      restPos: rest
+    });
+  };
 
   if (filterFn) {
     // Isolate _ST_m_Attributes_32 element tables into distinct DT_ScriptCreatedAttribute#NNN
@@ -2098,6 +2136,23 @@ async function parseDemoPass(demoBytes, filterFn, utilityFilterFn = null) {
     const prev = b.weaponsByDef.get(normDef);
     if (!prev || richness > prev.score) {
       b.weaponsByDef.set(normDef, { score: richness, data: dec });
+    }
+  }
+
+  function recordEntityCosmeticBest(entKey, ent) {
+    if (!entKey || !ent) return;
+    const dec = decodeEconEntityCosmetic(ent);
+    if (!dec) return;
+    const score =
+      (dec.paintKit > 0 ? 100 : 0) +
+      dec.stickers.length * 10 +
+      (dec.customName ? 5 : 0) +
+      (dec.stattrakCounter !== null ? 3 : 0) +
+      (dec.originalOwnerSteamId ? 2 : 0) +
+      (dec.itemId ? 1 : 0);
+    const prev = entityCosmeticBest.get(entKey);
+    if (!prev || score > prev.score) {
+      entityCosmeticBest.set(entKey, { score, data: dec });
     }
   }
 
@@ -2361,10 +2416,27 @@ async function parseDemoPass(demoBytes, filterFn, utilityFilterFn = null) {
           }
         }
         if (activeWeapon) seenPlayerEnts.add(activeWeapon);
+        const perTickFirearmByDef = new Map();
         for (const wEnt of seenPlayerEnts) {
           recordCosmeticEntity(s64, wEnt, false);
-          if (!p.isAlive) continue;
+          const wKey = `${wEnt.index}:${wEnt.serialNum}`;
           const itemDef = Number(wEnt.itemIndex || 0);
+          if (itemDef > 0 && !isKnifeDefIndex(itemDef) && !isGrenadeDefIndex(itemDef) && itemDef !== 49 && itemDef !== 31) {
+            const normWepDef = normalizeWeaponDefIndex(itemDef);
+            if (normWepDef > 0) {
+              recordEntityCosmeticBest(wKey, wEnt);
+              if (p.isAlive) {
+                const isAct = wEnt === activeWeapon;
+                const existingChoice = perTickFirearmByDef.get(normWepDef);
+                const prevRuns = weaponInstanceRuns.get(`${s64}|${normWepDef}`);
+                const prevRun = prevRuns && prevRuns.length > 0 ? prevRuns[prevRuns.length - 1] : null;
+                if (!existingChoice || isAct || (!existingChoice.isActive && prevRun && existingChoice.entKey === prevRun.entKey && wKey !== prevRun.entKey)) {
+                  perTickFirearmByDef.set(normWepDef, { entKey: wKey, isActive: isAct });
+                }
+              }
+            }
+          }
+          if (!p.isAlive) continue;
           if (itemDef <= 0 || isKnifeDefIndex(itemDef) || isGrenadeDefIndex(itemDef) || itemDef === 49 || itemDef === 31) continue;
           const normDef = normalizeWeaponDefIndex(itemDef);
           if (normDef <= 0) continue;
@@ -2387,6 +2459,22 @@ async function parseDemoPass(demoBytes, filterFn, utilityFilterFn = null) {
               clip1,
               reserve
             });
+          }
+        }
+        if (p.isAlive) {
+          for (const [normWepDef, chosen] of perTickFirearmByDef.entries()) {
+            const runKey = `${s64}|${normWepDef}`;
+            let runs = weaponInstanceRuns.get(runKey);
+            if (!runs) {
+              runs = [];
+              weaponInstanceRuns.set(runKey, runs);
+            }
+            const lastRun = runs.length > 0 ? runs[runs.length - 1] : null;
+            if (lastRun && lastRun.entKey === chosen.entKey) {
+              lastRun.lastTick = t;
+            } else {
+              runs.push({ firstTick: t, lastTick: t, entKey: chosen.entKey });
+            }
           }
         }
         const wearableTbl = p.props && p.props.m_hMyWearables;
@@ -2453,11 +2541,35 @@ async function parseDemoPass(demoBytes, filterFn, utilityFilterFn = null) {
           const rawDef = Number(we.itemIndex || safeProp(we, "DT_ScriptCreatedItem", "m_iItemDefinitionIndex", 0) || 0);
           const normDef = normalizeWeaponDefIndex(rawDef);
           const designer = WEAPON_DEF_TO_CS2_DESIGNER[normDef];
+          if (normDef > 0 && designer) recordEntityCosmeticBest(key, we);
           const wPos = we.position || { x: 0, y: 0, z: 0 };
           const validPos = Math.abs(wPos.x) >= 1 || Math.abs(wPos.y) >= 1 || Math.abs(wPos.z) >= 1;
 
           if (hasOwner) {
-            worldWeaponActiveTracks.set(key, { def: normDef, owned: true, recorded: false });
+            const ownEnt = demo.entities.getByHandle(ownHandle);
+            const ownerSteam64 = ownEnt ? getSteam64Str(ownEnt) : null;
+            const prevWt = worldWeaponActiveTracks.get(key);
+            if (prevWt && !prevWt.owned) {
+              flushWorldWeaponRest(key, prevWt);
+              if (ownerSteam64 && designer) {
+                entityWeaponPickups.push({
+                  tick: t,
+                  def: normDef,
+                  designer,
+                  steam64: ownerSteam64,
+                  entKey: key,
+                  pos: prevWt.lastPos || prevWt.pos0 || null
+                });
+              }
+            }
+            worldWeaponActiveTracks.set(key, {
+              def: normDef,
+              designer,
+              owned: true,
+              ownerSteam64,
+              recorded: false,
+              dropRef: null
+            });
           } else if (designer && validPos) {
             if (!seenWorldWeapons.has(key) && droppedWeaponsRaw.length < 48) {
               seenWorldWeapons.add(key);
@@ -2470,37 +2582,85 @@ async function parseDemoPass(demoBytes, filterFn, utilityFilterFn = null) {
             const xyz = [clampFinite(wPos.x), clampFinite(wPos.y), clampFinite(wPos.z)];
             let wt = worldWeaponActiveTracks.get(key);
             if (!wt || wt.owned) {
+              let dropRef = null;
+              if (wt && wt.owned && wt.ownerSteam64) {
+                dropRef = {
+                  tick: t,
+                  def: normDef,
+                  designer,
+                  steam64: wt.ownerSteam64,
+                  entKey: key,
+                  firstPos: xyz,
+                  initVel: null
+                };
+                entityWeaponDrops.push(dropRef);
+              }
               wt = {
                 def: normDef,
                 designer,
                 owned: false,
+                ownerSteam64: null,
                 recorded: false,
                 firstTick: t,
+                lastTick: t,
+                lastMoveTick: t,
+                firstSettleTick: null,
                 pos0: xyz,
-                t0: t
+                lastPos: xyz,
+                pts: [[t, xyz[0], xyz[1], xyz[2]]],
+                t0: t,
+                dropRef
               };
               worldWeaponActiveTracks.set(key, wt);
-            } else if (!wt.recorded && t > wt.t0 && (t - wt.t0) <= 6) {
-              const dtSec = (t - wt.t0) / (demo.tickRate || 128);
-              wt.recorded = true;
-              if (dtSec > 0) {
-                worldWeaponFlights.push({
-                  def: wt.def,
-                  designer: wt.designer,
-                  firstTick: wt.firstTick,
-                  firstPos: wt.pos0,
-                  initVel: [
+            } else {
+              const stepDist = Math.hypot(xyz[0] - wt.lastPos[0], xyz[1] - wt.lastPos[1], xyz[2] - wt.lastPos[2]);
+              if (stepDist > 0.5) {
+                wt.lastMoveTick = t;
+                wt.firstSettleTick = null;
+              } else if (wt.firstSettleTick == null && (t - wt.lastMoveTick) >= 4) {
+                wt.firstSettleTick = t;
+              }
+              if (Array.isArray(wt.pts) && wt.pts.length < 256 && (t - wt.pts[wt.pts.length - 1][0]) >= 4) {
+                wt.pts.push([t, xyz[0], xyz[1], xyz[2]]);
+              }
+              wt.lastTick = t;
+              wt.lastPos = xyz;
+              if (!wt.recorded && t > wt.t0 && (t - wt.t0) <= 6) {
+                const dtSec = (t - wt.t0) / (demo.tickRate || 128);
+                wt.recorded = true;
+                if (dtSec > 0) {
+                  const initVel = [
                     (xyz[0] - wt.pos0[0]) / dtSec,
                     (xyz[1] - wt.pos0[1]) / dtSec,
                     (xyz[2] - wt.pos0[2]) / dtSec + 0.5 * 800 * dtSec
-                  ]
-                });
+                  ];
+                  worldWeaponFlights.push({
+                    def: wt.def,
+                    designer: wt.designer,
+                    firstTick: wt.firstTick,
+                    firstPos: wt.pos0,
+                    initVel
+                  });
+                  if (
+                    wt.dropRef &&
+                    Math.hypot(initVel[0], initVel[1], initVel[2]) <= 1500
+                  ) {
+                    wt.dropRef.initVel = [
+                      round3(initVel[0]),
+                      round3(initVel[1]),
+                      round3(initVel[2])
+                    ];
+                  }
+                }
               }
             }
           }
         }
-        for (const k of worldWeaponActiveTracks.keys()) {
-          if (!aliveKeys.has(k)) worldWeaponActiveTracks.delete(k);
+        for (const [k, wt] of worldWeaponActiveTracks.entries()) {
+          if (!aliveKeys.has(k)) {
+            if (!wt.owned) flushWorldWeaponRest(k, wt);
+            worldWeaponActiveTracks.delete(k);
+          }
         }
       }
 
@@ -2566,6 +2726,10 @@ async function parseDemoPass(demoBytes, filterFn, utilityFilterFn = null) {
     demo.parse(demoBytes);
   });
 
+  for (const [k, wt] of worldWeaponActiveTracks.entries()) {
+    if (!wt.owned) flushWorldWeaponRest(k, wt);
+  }
+
   return {
     header: demo.header,
     tickRate: demo.tickRate || 128,
@@ -2582,9 +2746,98 @@ async function parseDemoPass(demoBytes, filterFn, utilityFilterFn = null) {
     observedMaxAmmo,
     droppedWeaponsRaw,
     worldWeaponFlights,
+    entityWeaponDrops,
+    entityWeaponPickups,
+    worldWeaponRests,
+    entityCosmeticBest,
+    weaponInstanceRuns,
     teamNameCt,
     teamNameT
   };
+}
+
+function sanitizeWeaponCosmetic(dec, defIdx, econIndex) {
+  if (!dec) {
+    return {
+      weapon_def_index: defIdx,
+      paint_kit: 0,
+      seed: 0,
+      wear: 0,
+      quality: null,
+      stattrak_counter: null,
+      original_owner_steam_id: null,
+      item_account_id: null,
+      item_id: null,
+      custom_name: null,
+      stickers: [],
+      isStock: true
+    };
+  }
+  let paintKit = dec.paintKit;
+  let seed = dec.seed;
+  let wear = dec.wear;
+
+  if (paintKit > 0 && econIndex && !econIndex.weaponPaintSet.has(`${defIdx}:${paintKit}`)) {
+    paintKit = 0;
+    seed = 0;
+    wear = 0;
+  }
+  if (paintKit === 0) {
+    seed = 0;
+    wear = 0;
+  }
+
+  const stickers = [];
+  const stickerSlots = new Set();
+  for (const s of (dec.stickers || [])) {
+    if (s.slot < 0 || s.slot > 4 || stickerSlots.has(s.slot) || s.sticker_id <= 0) continue;
+    if (!Number.isFinite(s.wear) || s.wear < 0 || s.wear > 1) continue;
+    if (econIndex && !econIndex.stickerIdSet.has(s.sticker_id)) continue;
+    stickerSlots.add(s.slot);
+    const st = {
+      slot: s.slot,
+      sticker_id: s.sticker_id,
+      wear: s.wear,
+      offset_x: 0.0,
+      offset_y: 0.0
+    };
+    if (s.scale !== undefined && Number.isFinite(s.scale)) st.scale = s.scale;
+    if (s.rotation !== undefined && Number.isFinite(s.rotation)) st.rotation = s.rotation;
+    stickers.push(st);
+  }
+
+  const isStock = paintKit === 0 && stickers.length === 0 && !dec.customName && dec.stattrakCounter === null;
+  return {
+    weapon_def_index: defIdx,
+    paint_kit: paintKit,
+    seed,
+    wear,
+    quality: dec.quality,
+    stattrak_counter: dec.stattrakCounter,
+    original_owner_steam_id: dec.originalOwnerSteamId,
+    item_account_id: dec.itemAccountId,
+    item_id: dec.itemId,
+    custom_name: dec.customName,
+    stickers,
+    isStock
+  };
+}
+
+function weaponCosmeticSignature(c) {
+  if (!c || c.isStock) return "stock";
+  const stPart = [...(c.stickers || [])]
+    .sort((a, b) => a.slot - b.slot)
+    .map(s => `${s.slot}:${s.sticker_id}:${Math.round(s.wear * 1e4)}`)
+    .join(",");
+  return [
+    c.paint_kit,
+    c.seed,
+    Math.round(c.wear * 1e5),
+    c.stattrak_counter ?? "",
+    c.custom_name ?? "",
+    c.original_owner_steam_id ? c.original_owner_steam_id.toString() : "",
+    stPart
+  ].join("|");
 }
 
 function buildPlayerCosmetics(evidence, econIndex) {
@@ -2593,41 +2846,8 @@ function buildPlayerCosmetics(evidence, econIndex) {
   const usedWeaponDefs = new Set();
 
   for (const [defIdx, entry] of [...evidence.weaponsByDef.entries()].sort((a, b) => a[0] - b[0])) {
-    const d = entry.data;
-    let paintKit = d.paintKit;
-    let seed = d.seed;
-    let wear = d.wear;
-
-    if (paintKit > 0 && econIndex && !econIndex.weaponPaintSet.has(`${defIdx}:${paintKit}`)) {
-      paintKit = 0;
-      seed = 0;
-      wear = 0;
-    }
-    if (paintKit === 0) {
-      seed = 0;
-      wear = 0;
-    }
-
-    const stickers = [];
-    const stickerSlots = new Set();
-    for (const s of d.stickers) {
-      if (s.slot < 0 || s.slot > 4 || stickerSlots.has(s.slot) || s.sticker_id <= 0) continue;
-      if (!Number.isFinite(s.wear) || s.wear < 0 || s.wear > 1) continue;
-      if (econIndex && !econIndex.stickerIdSet.has(s.sticker_id)) continue;
-      stickerSlots.add(s.slot);
-      const st = {
-        slot: s.slot,
-        sticker_id: s.sticker_id,
-        wear: s.wear,
-        offset_x: 0.0,
-        offset_y: 0.0
-      };
-      if (s.scale !== undefined && Number.isFinite(s.scale)) st.scale = s.scale;
-      if (s.rotation !== undefined && Number.isFinite(s.rotation)) st.rotation = s.rotation;
-      stickers.push(st);
-    }
-
-    if (paintKit === 0 && stickers.length === 0 && !d.customName && d.stattrakCounter === null) {
+    const san = sanitizeWeaponCosmetic(entry.data, defIdx, econIndex);
+    if (san.isStock) {
       evidence.stockWeapons.add(defIdx);
       continue;
     }
@@ -2635,16 +2855,16 @@ function buildPlayerCosmetics(evidence, econIndex) {
     usedWeaponDefs.add(defIdx);
     weapons.push({
       weapon_def_index: defIdx,
-      paint_kit: paintKit,
-      seed,
-      wear,
-      quality: d.quality,
-      stattrak_counter: d.stattrakCounter,
-      original_owner_steam_id: d.originalOwnerSteamId,
-      item_account_id: d.itemAccountId,
-      item_id: d.itemId,
-      custom_name: d.customName,
-      stickers,
+      paint_kit: san.paint_kit,
+      seed: san.seed,
+      wear: san.wear,
+      quality: san.quality,
+      stattrak_counter: san.stattrak_counter,
+      original_owner_steam_id: san.original_owner_steam_id,
+      item_account_id: san.item_account_id,
+      item_id: san.item_id,
+      custom_name: san.custom_name,
+      stickers: san.stickers,
       charms: []
     });
   }
@@ -4584,6 +4804,108 @@ async function main() {
   const avatarBundle = await resolvePlayerAvatars(tracks, args.avatarsDir, !args.noAvatars, args.fetchSteamAvatars);
   const resources = [];
   const manifestFiles = [];
+  const toTickIndex = tick => Math.max(0, Math.round((tick - windowStart) / step));
+  const weaponCosmeticTimeline = [];
+  for (const tr of tracks) {
+    const s64 = tr.steam64Str;
+    const ev = pass2.cosmeticEvidence.get(s64);
+    for (const [runKey, rawRuns] of pass2.weaponInstanceRuns.entries()) {
+      const sep = runKey.indexOf("|");
+      if (sep <= 0 || runKey.slice(0, sep) !== s64) continue;
+      const normDef = Number(runKey.slice(sep + 1));
+      if (!Number.isInteger(normDef) || normDef <= 0) continue;
+      const runs = rawRuns
+        .filter(r => r.lastTick >= windowStart && r.firstTick <= windowEnd)
+        .sort((a, b) => a.firstTick - b.firstTick);
+      if (runs.length === 0) continue;
+
+      const phases = [];
+      for (const r of runs) {
+        const rawDec = pass2.entityCosmeticBest.get(r.entKey)?.data || null;
+        const san = sanitizeWeaponCosmetic(rawDec, normDef, econIndex);
+        const sig = weaponCosmeticSignature(san);
+        const prevPhase = phases.length > 0 ? phases[phases.length - 1] : null;
+        if (prevPhase && prevPhase.sig === sig) {
+          prevPhase.lastTick = Math.max(prevPhase.lastTick, r.lastTick);
+        } else {
+          phases.push({
+            firstTick: r.firstTick,
+            lastTick: r.lastTick,
+            entKey: r.entKey,
+            rawDec,
+            cosmetic: san,
+            sig
+          });
+        }
+      }
+      if (phases.length === 0) continue;
+
+      if (ev) {
+        if (phases[0].cosmetic.isStock) {
+          ev.weaponsByDef.delete(normDef);
+          ev.stockWeapons.add(normDef);
+        } else if (phases[0].rawDec) {
+          ev.stockWeapons.delete(normDef);
+          ev.weaponsByDef.set(normDef, { score: 999999, data: phases[0].rawDec });
+        }
+      }
+
+      if (phases.length >= 2 && WEAPON_DEF_TO_CS2_DESIGNER[normDef]) {
+        const dName = WEAPON_DEF_TO_CS2_DESIGNER[normDef];
+        for (let pi = 0; pi < phases.length; pi++) {
+          const ph = phases[pi];
+          const phaseTick = pi === 0 ? windowStart : Math.max(windowStart, ph.firstTick);
+          let pk = (pass2.entityWeaponPickups || []).find(p =>
+            p.steam64 === s64 && p.entKey === ph.entKey && Math.abs(p.tick - ph.firstTick) <= 16
+          );
+          if (!pk) {
+            pk = (pass2.entityWeaponPickups || []).find(p =>
+              p.steam64 === s64 && (p.def | 0) === normDef && Math.abs(p.tick - ph.firstTick) <= 16
+            );
+          }
+          const pickupPos = pk && Array.isArray(pk.pos)
+            ? [round3(pk.pos[0] + args.offsetX), round3(pk.pos[1] + args.offsetY), round3(pk.pos[2] + args.offsetZ)]
+            : null;
+          const c = ph.cosmetic;
+          weaponCosmeticTimeline.push({
+            tick: phaseTick,
+            tickIndex: pi === 0 ? 0 : toTickIndex(phaseTick),
+            steam64: s64,
+            weaponDefIndex: normDef,
+            designerName: dName,
+            phaseIndex: pi,
+            isStock: !!c.isStock,
+            paintKit: c.paint_kit | 0,
+            seed: c.seed | 0,
+            wear: Number((c.wear || 0).toFixed(5)),
+            quality: c.quality ?? null,
+            stattrakCounter: c.stattrak_counter ?? null,
+            originalOwnerSteamId: c.original_owner_steam_id ? c.original_owner_steam_id.toString() : null,
+            itemAccountId: c.item_account_id ?? null,
+            itemId: c.item_id ? c.item_id.toString() : null,
+            customName: c.custom_name ?? null,
+            stickers: (c.stickers || []).map(s => ({
+              slot: s.slot | 0,
+              stickerId: s.sticker_id | 0,
+              wear: Number((s.wear || 0).toFixed(4)),
+              offsetX: s.offset_x || 0,
+              offsetY: s.offset_y || 0,
+              scale: s.scale !== undefined ? s.scale : null,
+              rotation: s.rotation !== undefined ? s.rotation : null
+            })),
+            pickupPos
+          });
+        }
+      }
+    }
+  }
+  weaponCosmeticTimeline.sort((a, b) =>
+    a.tickIndex - b.tickIndex ||
+    a.steam64.localeCompare(b.steam64) ||
+    a.weaponDefIndex - b.weaponDefIndex ||
+    a.phaseIndex - b.phaseIndex
+  );
+
   const cosmeticsSummary = { knives: 0, gloves: 0, skinnedWeapons: 0, stickers: 0, customNames: 0 };
   for (const tr of tracks) {
     const recBytes = encodePlayerRec(tr);
@@ -4676,7 +4998,6 @@ async function main() {
   const directorPath = args.director || args.out.replace(/\.dtr$/i, "") + ".director.json";
   const ktrackPath = directorPath.replace(/\.director\.json$/i, "") + ".ktrack";
   const ktrackInfo = writeKinematicTrackFile(ktrackPath, tracks);
-  const toTickIndex = tick => Math.max(0, Math.round((tick - windowStart) / step));
 
   const weaponAmmoSpecs = {};
   for (const [defKey, baseSpec] of Object.entries(CSGO_WEAPON_AMMO_DEFAULTS)) {
@@ -4795,6 +5116,7 @@ async function main() {
 
   const zoomChanges = [];
   const playerWeaponDrops = [];
+  const playerDropSpots = [];
   const firearmCountMap = defs => {
     const m = new Map();
     for (const rawDef of defs || []) {
@@ -4806,6 +5128,13 @@ async function main() {
     return m;
   };
   const usedFlightIndices = new Set();
+  const trackSteamSet = new Set(tracks.map(tr => tr.steam64Str));
+  const deathTickBySteam64 = new Map();
+  for (const d of (pass2.eventsByTick.deaths || [])) {
+    if (d.victimSteam64 && d.tick >= windowStart && !deathTickBySteam64.has(d.victimSteam64)) {
+      deathTickBySteam64.set(d.victimSteam64, d.tick);
+    }
+  }
 
   for (const tr of tracks) {
     const s64 = tr.steam64Str;
@@ -4813,9 +5142,7 @@ async function main() {
     let prevScoped = false;
     let prevSample = null;
     let prevCounts = null;
-    const playerDeathTick = (pass2.eventsByTick.deaths || []).find(
-      d => d.victimSteam64 === s64 && d.tick >= windowStart
-    )?.tick;
+    const playerDeathTick = deathTickBySteam64.get(s64);
 
     for (let t = windowStart; t <= windowEnd; t += step) {
       const sp = pass2.tickSamples.get(t)?.get(s64);
@@ -4835,6 +5162,9 @@ async function main() {
             const c1 = next1 && next1.isAlive ? (firearmCountMap(next1.inventoryDefs).get(def) || 0) : curCnt;
             const c2 = next2 && next2.isAlive ? (firearmCountMap(next2.inventoryDefs).get(def) || 0) : curCnt;
             if (c1 <= curCnt && c2 <= curCnt) {
+              const wasHeld = (prevSample && prevSample.activeWeaponDef === def) || sp.activeWeaponDef === def;
+              const isHolstered = !wasHeld;
+              const emitTick = isHolstered ? Math.max(windowStart, t - step) : t;
               const eyeRef = [
                 sp.origin[0] + args.offsetX,
                 sp.origin[1] + args.offsetY,
@@ -4864,16 +5194,21 @@ async function main() {
                   initVel = [round3(iv[0]), round3(iv[1]), round3(iv[2])];
                 }
               }
+              const designerName = WEAPON_DEF_TO_CS2_DESIGNER[def] || "";
               playerWeaponDrops.push({
-                tick: t,
-                tickIndex: toTickIndex(t),
+                tick: emitTick,
+                tickIndex: toTickIndex(emitTick),
                 steam64: s64,
                 weaponDefIndex: def,
-                designerName: WEAPON_DEF_TO_CS2_DESIGNER[def] || "",
+                designerName,
                 eyePitch: round3(sp.pitch),
                 eyeYaw: round3(sp.yaw),
-                initVel
+                initVel,
+                isSameWeaponSwap: false,
+                swapEquipTickIndex: -1,
+                isHolstered
               });
+              playerDropSpots.push({ tick: emitTick, weaponName: designerName, origin: sp.origin });
             }
           }
         }
@@ -4901,8 +5236,204 @@ async function main() {
       }
     }
   }
+
+  for (const ed of (pass2.entityWeaponDrops || [])) {
+    if (!ed.steam64 || !trackSteamSet.has(ed.steam64)) continue;
+    if (ed.tick < windowStart || ed.tick > windowEnd) continue;
+    const def = ed.def | 0;
+    if (def <= 0 || isKnifeDefIndex(def) || isGrenadeDefIndex(def) || def === 49 || def === 31) continue;
+    const designerName = WEAPON_DEF_TO_CS2_DESIGNER[def] || ed.designer || "";
+    if (!designerName) continue;
+    const playerDeathTick = deathTickBySteam64.get(ed.steam64);
+    if (playerDeathTick !== undefined && Math.abs(playerDeathTick - ed.tick) <= step * 6) continue;
+
+    const sampT = windowStart + Math.max(0, Math.round((ed.tick - windowStart) / step)) * step;
+    const sp = pass2.tickSamples.get(sampT)?.get(ed.steam64);
+    if (!sp || !sp.isAlive) continue;
+    const next1 = pass2.tickSamples.get(sampT + step)?.get(ed.steam64);
+    const next2 = pass2.tickSamples.get(sampT + step * 2)?.get(ed.steam64);
+    const stillAliveAfter = (!next1 || next1.isAlive) && (!next2 || next2.isAlive);
+    if (!stillAliveAfter) continue;
+    const prevSp = pass2.tickSamples.get(sampT - step)?.get(ed.steam64);
+    const wasHeld = (prevSp && prevSp.isAlive && prevSp.activeWeaponDef === def) || sp.activeWeaponDef === def;
+    const isHolstered = !wasHeld;
+    const emitTick = isHolstered ? Math.max(windowStart, ed.tick - step) : ed.tick;
+
+    const existing = playerWeaponDrops.find(pd =>
+      pd.steam64 === ed.steam64 &&
+      pd.weaponDefIndex === def &&
+      Math.abs(pd.tick - ed.tick) <= step * 6
+    );
+    if (existing) {
+      if (existing.initVel == null && Array.isArray(ed.initVel)) {
+        existing.initVel = ed.initVel;
+      }
+      continue;
+    }
+
+    const matchedPk = (pass2.entityWeaponPickups || []).find(pk =>
+      pk.steam64 === ed.steam64 &&
+      (pk.def | 0) === def &&
+      pk.tick >= ed.tick - step * 2 &&
+      pk.tick <= ed.tick + 64
+    ) || null;
+    const pickedSame = Boolean(matchedPk);
+    let stillInInvSoon = false;
+    for (let ft = sampT; ft <= Math.min(windowEnd, sampT + step * 12); ft += step) {
+      const fsp = pass2.tickSamples.get(ft)?.get(ed.steam64);
+      if (fsp && fsp.isAlive && (firearmCountMap(fsp.inventoryDefs).get(def) || 0) > 0) {
+        stillInInvSoon = true;
+        break;
+      }
+    }
+    const isSameWeaponSwap = pickedSame || stillInInvSoon;
+    let swapEquipTickIndex = -1;
+    let swapPickupPos = null;
+    let swapPickupOriginalOwnerSteamId = null;
+    let swapPickupItemId = null;
+    if (isSameWeaponSwap) {
+      let swapEquipTick = Math.min(windowEnd, sampT + step);
+      if (!isHolstered && sp.activeWeaponDef !== def) {
+        for (let ft = sampT + step; ft <= Math.min(windowEnd, sampT + 64); ft += step) {
+          const fsp = pass2.tickSamples.get(ft)?.get(ed.steam64);
+          if (fsp && fsp.isAlive && fsp.activeWeaponDef === def) {
+            swapEquipTick = ft;
+            break;
+          }
+        }
+      }
+      swapEquipTickIndex = toTickIndex(swapEquipTick);
+      if (matchedPk) {
+        const pkDec = pass2.entityCosmeticBest.get(matchedPk.entKey)?.data || null;
+        if (Array.isArray(matchedPk.pos)) {
+          swapPickupPos = [round3(matchedPk.pos[0] + args.offsetX), round3(matchedPk.pos[1] + args.offsetY), round3(matchedPk.pos[2] + args.offsetZ)];
+        }
+        swapPickupOriginalOwnerSteamId = pkDec && pkDec.originalOwnerSteamId ? pkDec.originalOwnerSteamId.toString() : null;
+        swapPickupItemId = pkDec && pkDec.itemId ? pkDec.itemId.toString() : null;
+      }
+    }
+
+    playerWeaponDrops.push({
+      tick: emitTick,
+      tickIndex: toTickIndex(emitTick),
+      steam64: ed.steam64,
+      weaponDefIndex: def,
+      designerName,
+      eyePitch: round3(sp.pitch),
+      eyeYaw: round3(sp.yaw),
+      initVel: ed.initVel || null,
+      isSameWeaponSwap,
+      swapEquipTickIndex,
+      swapPickupPos,
+      swapPickupOriginalOwnerSteamId,
+      swapPickupItemId,
+      isHolstered
+    });
+    playerDropSpots.push({ tick: ed.tick, weaponName: designerName, origin: sp.origin });
+  }
+
   zoomChanges.sort((a, b) => a.tickIndex - b.tickIndex || a.tick - b.tick);
   playerWeaponDrops.sort((a, b) => a.tickIndex - b.tickIndex || a.tick - b.tick);
+
+  const weaponPickupsRaw = [];
+  for (const pk of (pass2.entityWeaponPickups || [])) {
+    if (!pk.steam64 || !trackSteamSet.has(pk.steam64)) continue;
+    if (pk.tick < windowStart || pk.tick > windowEnd) continue;
+    const def = pk.def | 0;
+    const designerName = WEAPON_DEF_TO_CS2_DESIGNER[def] || pk.designer || "";
+    if (!designerName || def <= 0 || isKnifeDefIndex(def) || isGrenadeDefIndex(def) || def === 49 || def === 31) continue;
+    const dec = pass2.entityCosmeticBest.get(pk.entKey)?.data || null;
+    weaponPickupsRaw.push({
+      tick: pk.tick,
+      tickIndex: toTickIndex(pk.tick),
+      steam64: pk.steam64,
+      weaponDefIndex: def,
+      designerName,
+      pos: Array.isArray(pk.pos)
+        ? [round3(pk.pos[0] + args.offsetX), round3(pk.pos[1] + args.offsetY), round3(pk.pos[2] + args.offsetZ)]
+        : null,
+      originalOwnerSteamId: dec && dec.originalOwnerSteamId ? dec.originalOwnerSteamId.toString() : null,
+      itemId: dec && dec.itemId ? dec.itemId.toString() : null
+    });
+  }
+  weaponPickupsRaw.sort((a, b) => a.tickIndex - b.tickIndex || a.tick - b.tick);
+  const weaponPickups = [];
+  for (const wp of weaponPickupsRaw) {
+    const dup = weaponPickups.some(prev =>
+      prev.steam64 === wp.steam64 &&
+      prev.weaponDefIndex === wp.weaponDefIndex &&
+      prev.itemId === wp.itemId &&
+      Math.abs(prev.tick - wp.tick) <= 6
+    );
+    if (!dup) weaponPickups.push(wp);
+  }
+
+  const findBakedFloorZNear = (rx, ry, rawZ) => {
+    let bestScore = Infinity;
+    let bestZ = null;
+    for (const tr of tracks) {
+      const snaps = tr.snapshots;
+      if (!Array.isArray(snaps) || snaps.length === 0) continue;
+      for (let si = 0; si < snaps.length; si += 2) {
+        const s = snaps[si];
+        if (!s || !Array.isArray(s.origin)) continue;
+        const dz = Math.abs(s.origin[2] - rawZ);
+        if (dz > 72) continue;
+        const dxy = Math.hypot(s.origin[0] - rx, s.origin[1] - ry);
+        if (dxy > 220) continue;
+        const vzPenalty = Math.abs(s.velocity?.[2] || 0) > 25 ? 80 : 0;
+        const score = dxy + vzPenalty + dz * 0.15;
+        if (score < bestScore) {
+          bestScore = score;
+          bestZ = s.origin[2];
+        }
+      }
+    }
+    return bestZ;
+  };
+
+  const groundWeaponAligns = [];
+  const minAlignDelayTicks = Math.round(srcTickRate * 0.16);
+  for (const wr of (pass2.worldWeaponRests || [])) {
+    if (!wr || !wr.designer || !Array.isArray(wr.restPos)) continue;
+    if (wr.firstTick <= windowStart + step * 2 || wr.firstTick > windowEnd) continue;
+    const def = wr.def | 0;
+    if (def <= 0 || isKnifeDefIndex(def) || isGrenadeDefIndex(def) || def === 49 || def === 31) continue;
+    const designerName = WEAPON_DEF_TO_CS2_DESIGNER[def] || wr.designer || "";
+    if (!designerName) continue;
+
+    const rx = wr.restPos[0] + args.offsetX;
+    const ry = wr.restPos[1] + args.offsetY;
+    const rawZ = wr.restPos[2] + args.offsetZ;
+    const floorZ = groundBakeSummary.bakedImmediately ? findBakedFloorZNear(rx, ry, rawZ) : null;
+    const targetZ = floorZ != null ? (floorZ + 4.0) : (rawZ + 10.0);
+
+    let targetTick = Math.max(wr.firstTick + minAlignDelayTicks, wr.settleTick || wr.firstTick);
+    if (wr.lastTick > wr.firstTick + 6) {
+      targetTick = Math.min(targetTick, wr.lastTick - 2);
+    } else {
+      targetTick = Math.min(targetTick, wr.lastTick);
+    }
+    targetTick = Math.max(wr.firstTick + 4, Math.min(windowEnd, targetTick));
+    const tickIndex = toTickIndex(targetTick);
+    const expireTickIndex = Math.min(
+      toTickIndex(windowEnd),
+      Math.max(tickIndex + 10, toTickIndex(wr.lastTick))
+    );
+    const dec = pass2.entityCosmeticBest.get(wr.entKey)?.data || null;
+    groundWeaponAligns.push({
+      tick: targetTick,
+      tickIndex,
+      expireTickIndex,
+      firstTickIndex: toTickIndex(wr.firstTick),
+      weaponDefIndex: def,
+      designerName,
+      pos: [round3(rx), round3(ry), Number(targetZ.toFixed(2))],
+      paintKit: dec ? (dec.paintKit | 0) : 0,
+      originalOwnerSteamId: dec && dec.originalOwnerSteamId ? dec.originalOwnerSteamId.toString() : null
+    });
+  }
+  groundWeaponAligns.sort((a, b) => a.tickIndex - b.tickIndex || a.tick - b.tick);
 
   const deathOrigins = (pass2.eventsByTick.deaths || []).map(d => {
     const vp = d.victimSteam64 ? pass2.tickSamples.get(d.tick)?.get(d.victimSteam64)?.origin : null;
@@ -4911,6 +5442,14 @@ async function main() {
   const droppedWeapons = (pass2.droppedWeaponsRaw || [])
     .filter(dw => {
       if (dw.tick <= windowStart + step * 4) return false;
+      if (playerDropSpots.some(pd =>
+        pd.origin &&
+        pd.weaponName === dw.weaponName &&
+        Math.abs(dw.tick - pd.tick) <= step * 8 &&
+        Math.hypot(dw.pos[0] - pd.origin[0], dw.pos[1] - pd.origin[1], dw.pos[2] - pd.origin[2]) <= 256
+      )) {
+        return false;
+      }
       return !deathOrigins.some(d =>
         d.pos &&
         Math.abs(dw.tick - d.tick) <= step * 16 &&
@@ -5199,7 +5738,10 @@ async function main() {
     smokeConflicts,
     zoomChanges,
     playerWeaponDrops,
+    weaponPickups,
+    weaponCosmeticTimeline,
     droppedWeapons,
+    groundWeaponAligns,
     grenades: {
       flashes: pass2.eventsByTick.flashes.map(g => ({ ...g, tickIndex: toTickIndex(g.tick) })),
       hes: pass2.eventsByTick.hes.map(g => ({ ...g, tickIndex: toTickIndex(g.tick) })),
@@ -5250,7 +5792,10 @@ async function main() {
     smokeConflictsCount: smokeConflicts.length,
     zoomChangesCount: zoomChanges.length,
     playerWeaponDropsCount: playerWeaponDrops.length,
+    weaponPickupsCount: weaponPickups.length,
+    weaponCosmeticTimelineCount: weaponCosmeticTimeline.length,
     droppedWeaponsCount: droppedWeapons.length,
+    groundWeaponAlignsCount: groundWeaponAligns.length,
     projectilesInWindow: director.projectiles.length,
     ammoChangesCount: director.ammoChanges.length,
     fireActionsCount: fireActions.length,

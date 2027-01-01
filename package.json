@@ -1,6 +1,6 @@
 {
   "name": "csgo2cs2-demo-converter",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "description": "CSGO2CS2 — Standalone CS:GO (Source 1) to CS2 .dem converter & highlight exporter.",
   "license": "MIT",
   "scripts": {

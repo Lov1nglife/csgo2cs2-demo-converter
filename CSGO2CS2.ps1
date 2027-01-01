@@ -1,4 +1,4 @@
-﻿param(
+param(
     [switch]$ValidateUi,
     [string]$NodePath = '',
     [string]$DemoPath = '',
@@ -96,7 +96,7 @@ namespace CSGO2CS2App {
 $script:Root = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $script:SettingsPath = Join-Path $script:Root 'settings.json'
 $script:MapProfilesPath = Join-Path $script:Root 'tools\cs2-replay-cache\map-profiles.json'
-$script:AppVersion = '1.1.5'
+$script:AppVersion = '1.1.6'
 $script:GitHubRepo = 'Lov1nglife/csgo2cs2-demo-converter'
 $script:LatestReleaseInfo = $null
 $script:UpdateCheckState = $null

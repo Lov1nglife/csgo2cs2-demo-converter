@@ -32,6 +32,11 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
 
     private const string DefaultSigSetAbsOrigin = "48 89 5C 24 ? 57 48 83 EC 60 48 8B 01 48 8B FA 48 8B D9 FF 90 ? ? ? ? 84 C0";
     private const string DefaultSigSetAbsVelocity = "48 89 5C 24 ? 48 89 6C 24 ? 48 89 74 24 ? 57 48 81 EC 80 00 00 00 80 B9 ? ? ? ? 05 48 8B FA 48 8B D9";
+    private const string DefaultSigSetAttributeByNameWin = "48 89 4C 24 08 53 41 55 41 56 48 81 EC A0 00 00 00 0F 29 74 24 70 48 8B DA 0F 28 F2 4C 8B E9 E8 ? ? ? ?";
+    private const string DefaultSigSetAttributeByNameLinux = "55 48 89 E5 41 57 41 56 49 89 FE 41 55 41 54 53 48 89 F3 48 83 EC ? F3 0F 11 85";
+    private const string DefaultSigEconItemViewCtorWin = "48 89 5C 24 ? 48 89 6C 24 ? 48 89 74 24 ? 57 41 54 41 55 41 56 41 57 48 83 EC ? 48 8B F9 48 8D 05";
+    private const string DefaultSigEconItemViewCtorLinux = "55 48 8D 05 ? ? ? ? 66 0F EF C0 48 89 E5 41 57 45 31 FF";
+    private const string DefaultSigEconItemViewDtorWin = "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 48 8D 05 ? ? ? ? 8B EA 48 89 01 48 8B D9 83 79 78 00";
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -100,6 +105,7 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
     private readonly HashSet<uint> _handledProjectileEntities = new();
     private readonly List<ActiveProjectile> _activeProjectiles = new();
     private readonly List<(int EntityIndex, string Name, int DropTick, float StartZ)> _trackedWeaponDropArcs = new();
+    private readonly List<PendingWeaponSwap> _pendingWeaponSwaps = new();
     private readonly Dictionary<int, int> _roundKillsBySlot = new();
     private readonly Dictionary<int, int> _roundHsBySlot = new();
     private readonly Dictionary<int, int> _expectedHealthBySlot = new();
@@ -107,6 +113,31 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
     private readonly Dictionary<int, int> _expectedAccountBySlot = new();
     private readonly Dictionary<(ulong SteamId, int DefIdx), (int Clip1, int Reserve)> _latestAmmo = new();
     private readonly Dictionary<int, (CCSWeaponBaseVData VData, int OrigMaxClip, int OrigDefaultClip, int OrigMaxReserve)> _patchedVData = new();
+    private MemoryFunctionWithReturn<nint, string, float, nint>? _fnSetAttributeByName;
+    private MemoryFunctionWithReturn<nint, nint>? _fnEconItemViewCtor;
+    private MemoryFunctionWithReturn<nint, int, nint>? _fnEconItemViewDtor;
+    private bool _nativeCosmeticsReady;
+    private bool _giveNamedItemHooked;
+    private ulong _nextSyntheticItemId = 0x0002_0000_0000_0001UL;
+    private readonly Dictionary<(int Slot, int DefIdx), IntPtr> _cosmeticItemViews = new();
+    private readonly Dictionary<(ulong SteamId, int DefIdx), List<DirectorWeaponCosmeticEntry>> _weaponCosmeticTimelines = new();
+    private readonly Dictionary<int, (int DefIdx, DirectorWeaponCosmeticEntry Entry)> _pendingGiveCosmeticPost = new();
+    private readonly Dictionary<(ulong SteamId, int DefIdx), int> _appliedCosmeticPhase = new();
+    private readonly Dictionary<(ulong SteamId, int DefIdx), int> _consumedPickupTick = new();
+    private readonly List<(int EntityIndex, int DropTick)> _recentDroppedWeaponEntities = new();
+    private int _nextWeaponPickupIdx;
+    private int _cosmeticOverridesApplied;
+    private int _weaponPickupsConsumed;
+    private int _holsteredSwapsApplied;
+    private int _dropWeaponVtableSlot = -1;
+    private readonly Dictionary<int, int> _holsteredDropProtectActive = new();
+    private readonly Dictionary<int, bool> _savedAutoDeployForGive = new();
+    private readonly List<GroundWeaponAlignState> _groundWeaponAlignStates = new();
+    private readonly HashSet<int> _alignedGroundEntityIndices = new();
+    private int _holsteredDropsFired;
+    private int _groundWeaponsAligned;
+    private readonly Dictionary<int, (float Pitch, float Yaw, float Roll, int DeathTick, int ExpireTick)> _frozenDeathAnglesBySlot = new();
+    private int _deathAngleSnapsPrevented;
     private GroundProbeSession? _probeSession;
 
     public override void Load(bool hotReload)
@@ -125,16 +156,48 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
         RegisterListener<Listeners.OnServerPrecacheResources>(OnServerPrecacheResources);
 
         InitNativeKinematicFunctions();
-        Server.PrintToConsole($"[CSD OK] CsgoHighlightDirector loaded. [CSD KINEMATIC] native_ready={_nativeKinematicReady}");
+        InitNativeCosmeticFunctions();
+        Server.PrintToConsole($"[CSD OK] CsgoHighlightDirector loaded. [CSD KINEMATIC] native_ready={_nativeKinematicReady} [CSD COSMETIC] native_ready={_nativeCosmeticsReady}");
+    }
+
+    public override void OnAllPluginsLoaded(bool hotReload)
+    {
+        if (_nativeCosmeticsReady && !_giveNamedItemHooked)
+        {
+            try
+            {
+                VirtualFunctions.GiveNamedItemFunc.Hook(OnGiveNamedItemPre, HookMode.Pre);
+                VirtualFunctions.GiveNamedItemFunc.Hook(OnGiveNamedItemPost, HookMode.Post);
+                _giveNamedItemHooked = true;
+            }
+            catch (Exception ex)
+            {
+                Server.PrintToConsole($"[CSD WARN] GiveNamedItem hook failed: {ex.Message}");
+                _giveNamedItemHooked = false;
+            }
+        }
+        Server.PrintToConsole($"[CSD COSMETIC] give_hooked={_giveNamedItemHooked}");
     }
 
     public override void Unload(bool hotReload)
     {
+        if (_giveNamedItemHooked)
+        {
+            try
+            {
+                VirtualFunctions.GiveNamedItemFunc.Unhook(OnGiveNamedItemPre, HookMode.Pre);
+                VirtualFunctions.GiveNamedItemFunc.Unhook(OnGiveNamedItemPost, HookMode.Post);
+            }
+            catch { }
+            _giveNamedItemHooked = false;
+        }
         RemoveListener<Listeners.OnServerPostEntityThink>(OnServerPostEntityThink);
         RemoveListener<Listeners.OnServerPrecacheResources>(OnServerPrecacheResources);
         RemoveListener<Listeners.OnEntityTakeDamagePre>(OnEntityTakeDamagePre);
         _probeSession = null;
         ResetState(restoreDamageCvars: true);
+        DisposeCosmeticItemViews();
+        _weaponCosmeticTimelines.Clear();
         if (_vecScratch != IntPtr.Zero)
         {
             Marshal.FreeHGlobal(_vecScratch);
@@ -143,6 +206,10 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
         _fnSetAbsOrigin = null;
         _fnSetAbsVelocity = null;
         _nativeKinematicReady = false;
+        _fnSetAttributeByName = null;
+        _fnEconItemViewCtor = null;
+        _fnEconItemViewDtor = null;
+        _nativeCosmeticsReady = false;
     }
 
     private void OnServerPrecacheResources(ResourceManifest manifest)
@@ -159,6 +226,8 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
     {
         _probeSession = null;
         ResetState(restoreDamageCvars: true);
+        DisposeCosmeticItemViews();
+        _weaponCosmeticTimelines.Clear();
     }
 
     private void OnLoadCommand(CCSPlayerController? caller, CommandInfo command)
@@ -194,7 +263,13 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
             parsed.AmmoChanges = parsed.AmmoChanges.OrderBy(a => a.TickIndex).ToList();
             parsed.ZoomChanges = parsed.ZoomChanges.OrderBy(z => z.TickIndex).ToList();
             parsed.PlayerWeaponDrops = parsed.PlayerWeaponDrops.OrderBy(w => w.TickIndex).ToList();
+            parsed.WeaponPickups = parsed.WeaponPickups.OrderBy(w => w.TickIndex).ToList();
+            parsed.WeaponCosmeticTimeline = parsed.WeaponCosmeticTimeline
+                .OrderBy(w => w.TickIndex)
+                .ThenBy(w => w.PhaseIndex)
+                .ToList();
             parsed.DroppedWeapons = parsed.DroppedWeapons.OrderBy(dw => dw.TickIndex).ToList();
+            parsed.GroundWeaponAligns = parsed.GroundWeaponAligns.OrderBy(a => a.TickIndex).ToList();
 
             if (parsed.FireActions.Count == 0)
             {
@@ -261,6 +336,28 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
 
             ResetState(restoreDamageCvars: false);
             _script = parsed;
+            RebuildGroundWeaponAlignStates();
+            _weaponCosmeticTimelines.Clear();
+            foreach (var entry in parsed.WeaponCosmeticTimeline)
+            {
+                if (!ulong.TryParse(entry.Steam64, out var sid) || entry.WeaponDefIndex <= 0)
+                    continue;
+                var key = (sid, entry.WeaponDefIndex);
+                if (!_weaponCosmeticTimelines.TryGetValue(key, out var list))
+                {
+                    list = new List<DirectorWeaponCosmeticEntry>();
+                    _weaponCosmeticTimelines[key] = list;
+                }
+                list.Add(entry);
+            }
+            foreach (var list in _weaponCosmeticTimelines.Values)
+            {
+                list.Sort((a, b) =>
+                {
+                    var cmp = a.TickIndex.CompareTo(b.TickIndex);
+                    return cmp != 0 ? cmp : a.PhaseIndex.CompareTo(b.PhaseIndex);
+                });
+            }
             _ktrack = TryLoadCompanionKinematicTrack(fullPath, parsed);
             _armed = true;
             _postDoneGuard = false;
@@ -270,7 +367,7 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
             var ktPlayers = _ktrack?.Players.Count ?? 0;
             var ktTicks = _ktrack?.TickCount ?? 0;
             command.ReplyToCommand(
-                $"[CSD OK] loaded round={parsed.Round} map={parsed.Map} kills={parsed.Kills.Count} hurts={parsed.HealthChanges.Count} bombs={parsed.BombEvents.Count} smokes={parsed.Smokes.Count} projs={parsed.Projectiles.Count} ammo={parsed.AmmoChanges.Count} fires={parsed.FireActions.Count} maxTick={_maxReplayTick} ktrack_players={ktPlayers} ktrack_ticks={ktTicks}");
+                $"[CSD OK] loaded round={parsed.Round} map={parsed.Map} kills={parsed.Kills.Count} hurts={parsed.HealthChanges.Count} bombs={parsed.BombEvents.Count} smokes={parsed.Smokes.Count} projs={parsed.Projectiles.Count} ammo={parsed.AmmoChanges.Count} fires={parsed.FireActions.Count} maxTick={_maxReplayTick} ktrack_players={ktPlayers} ktrack_ticks={ktTicks} cosmetic_timelines={_weaponCosmeticTimelines.Count} pickups={parsed.WeaponPickups.Count} ground_aligns={parsed.GroundWeaponAligns.Count}");
         }
         catch (Exception ex)
         {
@@ -1278,7 +1375,13 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
         }
 
         if (!(_kinematicEnabled && _ktrack != null && _nativeKinematicReady))
+        {
             ProcessPlayerWeaponDrops(replayTick);
+            ProcessPendingWeaponSwaps(replayTick);
+            ProcessWeaponPickups(replayTick);
+            ProcessHolsteredCosmeticSwaps(replayTick);
+            ProcessGroundWeaponAligns(replayTick);
+        }
         UpdateWeaponDropArcTraces(replayTick);
 
         while (_nextKillIdx < _script.Kills.Count &&
@@ -1338,12 +1441,18 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
             var kinOffset = _kinematicTickOffset;
             var wepDrops = _weaponDropsFired;
             var totalWepDrops = _script.PlayerWeaponDrops.Count;
+            var cosmeticOverrides = _cosmeticOverridesApplied;
+            var pickupsConsumed = _weaponPickupsConsumed;
+            var holsteredSwaps = _holsteredSwapsApplied;
+            var holsteredDrops = _holsteredDropsFired;
+            var groundAligns = _groundWeaponsAligned;
+            var deathAngFixes = _deathAngleSnapsPrevented;
             var smokeMode = string.IsNullOrWhiteSpace(_script.SmokeDurationMode)
                 ? (_script.MatchCsgoSmokeDuration ? "csgo18" : "cs2native")
                 : _script.SmokeDurationMode;
             ResetState(restoreDamageCvars: false);
             _postDoneGuard = true;
-            Server.PrintToConsole($"[CSD DONE] kills_fired={fired}/{totalK} attributed={attr}/{fired} native_kills={nativeK}/{fired} fallback_kills={fallbackK}/{fired} hurts={hurts}/{totalH} native_hurts={nativeH}/{hurts} fallback_hurts={fallbackH}/{hurts} fx_spawned={fx} sfx_emitted={sfx} smokes_snapped={snapped}/{totalS} smokes_18s={smokes18s} smoke_mode={smokeMode} drops={drops} weapon_drops={wepDrops}/{totalWepDrops} projs_tracked={tracked}/{totalP} origin_snaps={snaps} c4_planted={c4p} c4_defused={c4d} fire_clamps={fireClamps} air_guards={airGuards} kinematic_ticks={kinTicks} kinematic_offset={kinOffset}");
+            Server.PrintToConsole($"[CSD DONE] kills_fired={fired}/{totalK} attributed={attr}/{fired} native_kills={nativeK}/{fired} fallback_kills={fallbackK}/{fired} hurts={hurts}/{totalH} native_hurts={nativeH}/{hurts} fallback_hurts={fallbackH}/{hurts} fx_spawned={fx} sfx_emitted={sfx} smokes_snapped={snapped}/{totalS} smokes_18s={smokes18s} smoke_mode={smokeMode} drops={drops} weapon_drops={wepDrops}/{totalWepDrops} projs_tracked={tracked}/{totalP} origin_snaps={snaps} c4_planted={c4p} c4_defused={c4d} fire_clamps={fireClamps} air_guards={airGuards} kinematic_ticks={kinTicks} kinematic_offset={kinOffset} cosmetic_overrides={cosmeticOverrides} pickups_consumed={pickupsConsumed} holstered_swaps={holsteredSwaps} holstered_drops={holsteredDrops} ground_aligns={groundAligns} death_ang_fixes={deathAngFixes}");
         }
     }
 
@@ -2094,9 +2203,130 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
         _fnSetAbsVelocity.Invoke(entityHandle, _vecScratch);
     }
 
+    private static float WrapAngleDelta(float a, float b)
+    {
+        var d = (a - b) % 360.0f;
+        if (d > 180.0f) d -= 360.0f;
+        else if (d < -180.0f) d += 360.0f;
+        return d;
+    }
+
+    private static void SyncBotLookAngles(CCSPlayerPawn pawn, float pitch, float yaw)
+    {
+        try
+        {
+            if (pawn.Bot is { } bot && bot.Handle != IntPtr.Zero)
+            {
+                bot.LookPitch = pitch;
+                bot.LookYaw = yaw;
+                bot.LookPitchVel = 0f;
+                bot.LookYawVel = 0f;
+                bot.LookAheadAngle = yaw;
+                bot.LookAtSpotDuration = 0f;
+            }
+        }
+        catch { }
+    }
+
+    private void CaptureAndFreezeDeathAngles(CCSPlayerController victim, CCSPlayerPawn? victimPawn)
+    {
+        if (victimPawn is not { IsValid: true })
+            return;
+        var eye = victimPawn.EyeAngles;
+        SyncBotLookAngles(victimPawn, eye.X, eye.Y);
+        var now = Server.TickCount;
+        _frozenDeathAnglesBySlot[victim.Slot] = (eye.X, eye.Y, eye.Z, now, now + 8);
+    }
+
+    private void RestoreFrozenDeathAngles()
+    {
+        if (_frozenDeathAnglesBySlot.Count == 0)
+            return;
+
+        var now = Server.TickCount;
+        List<int>? toRemove = null;
+
+        foreach (var kv in _frozenDeathAnglesBySlot)
+        {
+            var slot = kv.Key;
+            var entry = kv.Value;
+            if (now > entry.ExpireTick)
+            {
+                (toRemove ??= new List<int>()).Add(slot);
+                continue;
+            }
+
+            var ctrl = Utilities.GetPlayerFromSlot(slot);
+            var pawn = ctrl?.PlayerPawn.Value;
+            if (ctrl == null || !ctrl.IsValid || pawn == null || !pawn.IsValid)
+            {
+                (toRemove ??= new List<int>()).Add(slot);
+                continue;
+            }
+
+            if (now > entry.DeathTick && pawn.Health > 0 && pawn.LifeState == 0)
+            {
+                (toRemove ??= new List<int>()).Add(slot);
+                continue;
+            }
+
+            SyncBotLookAngles(pawn, entry.Pitch, entry.Yaw);
+
+            var eye = pawn.EyeAngles;
+            var dp = MathF.Abs(eye.X - entry.Pitch);
+            var dy = MathF.Abs(WrapAngleDelta(eye.Y, entry.Yaw));
+            var drifted = dp > 0.05f || dy > 0.05f;
+            if (drifted || now <= entry.DeathTick + 1)
+            {
+                eye.X = entry.Pitch;
+                eye.Y = entry.Yaw;
+                eye.Z = entry.Roll;
+                Utilities.SetStateChanged(pawn, "CCSPlayerPawn", "m_angEyeAngles");
+
+                var vAng = pawn.V_angle;
+                vAng.X = entry.Pitch;
+                vAng.Y = entry.Yaw;
+                vAng.Z = entry.Roll;
+                Utilities.SetStateChanged(pawn, "CBasePlayerPawn", "v_angle");
+
+                var dEye = pawn.DeathEyeAngles;
+                dEye.X = entry.Pitch;
+                dEye.Y = entry.Yaw;
+                dEye.Z = entry.Roll;
+
+                if (pawn.CBodyComponent?.SceneNode is { } node)
+                {
+                    var absRot = node.AbsRotation;
+                    absRot.Y = entry.Yaw;
+                    var rot = node.Rotation;
+                    rot.Y = entry.Yaw;
+                }
+
+                if (dp > 0.5f || dy > 0.5f)
+                {
+                    _deathAngleSnapsPrevented++;
+                    var replayTick = now - _liveStartTick;
+                    Server.PrintToConsole(
+                        $"[CSD DEATH_ANG_FIX] tick={replayTick} player={ctrl.PlayerName} dp={dp:F2} dy={dy:F2} restored=({entry.Pitch:F2},{entry.Yaw:F2})");
+                }
+            }
+        }
+
+        if (toRemove != null)
+        {
+            foreach (var s in toRemove)
+                _frozenDeathAnglesBySlot.Remove(s);
+        }
+    }
+
     private void OnServerPostEntityThink()
     {
-        if (!_active || !_kinematicEnabled || _ktrack == null || !_nativeKinematicReady)
+        if (!_active)
+            return;
+
+        RestoreFrozenDeathAngles();
+
+        if (!_kinematicEnabled || _ktrack == null || !_nativeKinematicReady)
             return;
 
         var replayTick = Server.TickCount - _liveStartTick;
@@ -2192,6 +2422,99 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
         }
 
         ProcessPlayerWeaponDrops(replayTick);
+        ProcessPendingWeaponSwaps(replayTick);
+        ProcessWeaponPickups(replayTick);
+        ProcessHolsteredCosmeticSwaps(replayTick);
+        ProcessGroundWeaponAligns(replayTick);
+    }
+
+    private int TryResolveDropWeaponVtableSlot(IntPtr itemServicesHandle)
+    {
+        if (_dropWeaponVtableSlot >= 0)
+            return _dropWeaponVtableSlot;
+        if (itemServicesHandle == IntPtr.Zero)
+            return -1;
+        try
+        {
+            var dropActiveSlot = GameData.GetOffset("CCSPlayer_ItemServices_DropActivePlayerWeapon");
+            if (dropActiveSlot < 0 || dropActiveSlot > 512)
+            {
+                Server.PrintToConsole($"[CSD WEP_DROP_RESOLVE_ERR] invalid gamedata offset={dropActiveSlot}");
+                return -1;
+            }
+            var vtable = Marshal.ReadIntPtr(itemServicesHandle);
+            if (vtable == IntPtr.Zero)
+                return -1;
+            var fnPtr = Marshal.ReadIntPtr(vtable, dropActiveSlot * IntPtr.Size);
+            if (fnPtr == IntPtr.Zero)
+                return -1;
+
+            if (Marshal.ReadByte(fnPtr, 0) == 0xE9)
+            {
+                var rel = Marshal.ReadInt32(fnPtr, 1);
+                fnPtr = IntPtr.Add(fnPtr, 5 + rel);
+            }
+
+            var buf = new byte[384];
+            var len = 0;
+            for (; len < buf.Length; len++)
+            {
+                var b = Marshal.ReadByte(fnPtr, len);
+                buf[len] = b;
+                if (len >= 4 && b == 0xCC && buf[len - 1] == 0xCC && buf[len - 2] == 0xCC && buf[len - 3] == 0xCC)
+                {
+                    len -= 3;
+                    break;
+                }
+            }
+
+            for (var i = 0; i + 9 <= len; i++)
+            {
+                if (buf[i] == 0x48 && buf[i + 1] == 0x8B && buf[i + 2] == 0xCF &&
+                    buf[i + 3] == 0xFF && buf[i + 4] == 0x90)
+                {
+                    var disp = BitConverter.ToInt32(buf, i + 5);
+                    if (disp > 0 && disp % IntPtr.Size == 0 && disp / IntPtr.Size >= 8 && disp / IntPtr.Size < 256)
+                    {
+                        _dropWeaponVtableSlot = disp / IntPtr.Size;
+                        Server.PrintToConsole($"[CSD WEP_DROP_RESOLVE] DropWeapon vtable slot={_dropWeaponVtableSlot} (disp=0x{disp:X}, from gamedata slot={dropActiveSlot})");
+                        return _dropWeaponVtableSlot;
+                    }
+                }
+            }
+
+            for (var i = 0; i + 6 <= len; i++)
+            {
+                if (buf[i] == 0xFF && buf[i + 1] >= 0x90 && buf[i + 1] <= 0x97 && buf[i + 1] != 0x94)
+                {
+                    var hasMovRcx = false;
+                    for (var back = Math.Max(0, i - 9); back <= i - 3; back++)
+                    {
+                        if (buf[back] == 0x48 && buf[back + 1] == 0x8B && buf[back + 2] >= 0xC8 && buf[back + 2] <= 0xCF)
+                        {
+                            hasMovRcx = true;
+                            break;
+                        }
+                    }
+                    if (!hasMovRcx)
+                        continue;
+                    var disp = BitConverter.ToInt32(buf, i + 2);
+                    if (disp > 0 && disp % IntPtr.Size == 0 && disp / IntPtr.Size >= 8 && disp / IntPtr.Size < 256)
+                    {
+                        _dropWeaponVtableSlot = disp / IntPtr.Size;
+                        Server.PrintToConsole($"[CSD WEP_DROP_RESOLVE] DropWeapon vtable slot={_dropWeaponVtableSlot} (fallback disp=0x{disp:X}, from gamedata slot={dropActiveSlot})");
+                        return _dropWeaponVtableSlot;
+                    }
+                }
+            }
+
+            Server.PrintToConsole($"[CSD WEP_DROP_RESOLVE_ERR] DropWeapon call pattern not found in slot={dropActiveSlot} len={len}");
+        }
+        catch (Exception ex)
+        {
+            Server.PrintToConsole($"[CSD WEP_DROP_RESOLVE_ERR] {ex.Message}");
+        }
+        return -1;
     }
 
     private void ProcessPlayerWeaponDrops(int replayTick)
@@ -2212,39 +2535,77 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
                 continue;
 
             var ws = pawn.WeaponServices;
-            CBasePlayerWeapon? targetWeapon = null;
             var active = ws.ActiveWeapon.Value;
-            if (active is { IsValid: true } && MatchesWeaponDrop(active, wd))
+            CBasePlayerWeapon? targetWeapon = null;
+            var activeMatches = active is { IsValid: true } && MatchesWeaponDrop(active, wd);
+            if (!wd.IsHolstered && activeMatches)
             {
                 targetWeapon = active;
             }
-            else
+            else if (wd.IsHolstered)
             {
-                foreach (var h in ws.MyWeapons)
+                if (activeMatches)
                 {
-                    var w = h.Value;
-                    if (w is { IsValid: true } && MatchesWeaponDrop(w, wd))
+                    targetWeapon = active;
+                }
+                else
+                {
+                    foreach (var h in ws.MyWeapons)
                     {
-                        targetWeapon = w;
-                        break;
+                        var w = h.Value;
+                        if (w is { IsValid: true } && MatchesWeaponDrop(w, wd))
+                        {
+                            targetWeapon = w;
+                            break;
+                        }
                     }
                 }
+                if (targetWeapon == null)
+                {
+                    Server.PrintToConsole(
+                        $"[CSD WEP_DROP_SKIP_HOLSTERED] tick={replayTick} player={player.PlayerName} want={wd.DesignerName} (def={wd.WeaponDefIndex}) holstered_missing active={active?.DesignerName ?? "null"}");
+                    continue;
+                }
             }
-            if (targetWeapon == null || !targetWeapon.IsValid)
+            else
             {
-                Server.PrintToConsole($"[CSD WEP_DROP_MISS] tick={replayTick} player={player.PlayerName} def={wd.WeaponDefIndex} ({wd.DesignerName})");
+                Server.PrintToConsole(
+                    $"[CSD WEP_DROP_SKIP_HOLSTERED] tick={replayTick} player={player.PlayerName} want={wd.DesignerName} (def={wd.WeaponDefIndex}) active={active?.DesignerName ?? "null"}");
                 continue;
             }
+
+            if (targetWeapon == null || !targetWeapon.IsValid)
+                continue;
 
             var pVel = pawn.AbsVelocity;
             var pAng = pawn.EyeAngles;
             var wepName = targetWeapon.DesignerName ?? wd.DesignerName;
             var entIdx = (int)targetWeapon.Index;
+            var isTrueHolstered = active == null || !active.IsValid || targetWeapon.Index != active.Index;
             try
             {
-                var itemSvc = new CCSPlayer_ItemServices(pawn.ItemServices.Handle);
-                itemSvc.DropActivePlayerWeapon(targetWeapon);
+                if (isTrueHolstered)
+                {
+                    var dropSlot = TryResolveDropWeaponVtableSlot(pawn.ItemServices.Handle);
+                    if (dropSlot < 0)
+                    {
+                        Server.PrintToConsole(
+                            $"[CSD WEP_DROP_HOLSTER_UNRESOLVED] tick={replayTick} player={player.PlayerName} wep={wepName}");
+                        continue;
+                    }
+                    _holsteredDropProtectActive[player.Slot] = replayTick + 8;
+                    var dropFn = VirtualFunction.CreateVoid<IntPtr, IntPtr, IntPtr, IntPtr>(ws.Handle, dropSlot);
+                    dropFn(ws.Handle, targetWeapon.Handle, IntPtr.Zero, IntPtr.Zero);
+                    _holsteredDropsFired++;
+                }
+                else
+                {
+                    var itemSvc = new CCSPlayer_ItemServices(pawn.ItemServices.Handle);
+                    itemSvc.DropActivePlayerWeapon(targetWeapon);
+                }
                 _weaponDropsFired++;
+                _recentDroppedWeaponEntities.Add((entIdx, replayTick));
+                _alignedGroundEntityIndices.Remove(entIdx);
 
                 var thrown = Utilities.GetEntityFromIndex<CBasePlayerWeapon>(entIdx);
                 if (thrown is { IsValid: true } && !thrown.OwnerEntity.IsValid)
@@ -2276,8 +2637,25 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
                 if (thrown is { IsValid: true })
                     _trackedWeaponDropArcs.Add((entIdx, wepName, replayTick, startZ));
 
+                if (wd.IsSameWeaponSwap && !string.IsNullOrWhiteSpace(wepName))
+                {
+                    var giveTick = wd.SwapEquipTickIndex > replayTick ? wd.SwapEquipTickIndex : replayTick + 1;
+                    _pendingWeaponSwaps.Add(new PendingWeaponSwap
+                    {
+                        Steam64 = wd.Steam64,
+                        WeaponDefIndex = wd.WeaponDefIndex,
+                        DesignerName = wepName,
+                        DroppedEntityIndex = entIdx,
+                        TargetTickIndex = giveTick,
+                        PickupPos = wd.SwapPickupPos,
+                        ExpectedItemId = TryParseUlong(wd.SwapPickupItemId) ?? 0UL,
+                        ExpectedOrigOwner = TryParseUlong(wd.SwapPickupOriginalOwnerSteamId) ?? 0UL,
+                        IsHolstered = wd.IsHolstered || isTrueHolstered
+                    });
+                }
+
                 Server.PrintToConsole(
-                    $"[CSD WEP_DROP] tick={replayTick} player={player.PlayerName} wep={wepName} def={wd.WeaponDefIndex} pawnVel=({pVel?.X ?? 0:F0},{pVel?.Y ?? 0:F0},{pVel?.Z ?? 0:F0}) ang=({pAng?.X ?? 0:F1},{pAng?.Y ?? 0:F1}) thrownPos=({thrownPos?.X ?? 0:F1},{thrownPos?.Y ?? 0:F1},{thrownPos?.Z ?? 0:F1}) thrownVel=({thrownVel?.X ?? 0:F0},{thrownVel?.Y ?? 0:F0},{thrownVel?.Z ?? 0:F0}) owner={ownerValid}");
+                    $"[CSD WEP_DROP] tick={replayTick} player={player.PlayerName} wep={wepName} def={wd.WeaponDefIndex} holstered={isTrueHolstered} pawnVel=({pVel?.X ?? 0:F0},{pVel?.Y ?? 0:F0},{pVel?.Z ?? 0:F0}) ang=({pAng?.X ?? 0:F1},{pAng?.Y ?? 0:F1}) thrownPos=({thrownPos?.X ?? 0:F1},{thrownPos?.Y ?? 0:F1},{thrownPos?.Z ?? 0:F1}) thrownVel=({thrownVel?.X ?? 0:F0},{thrownVel?.Y ?? 0:F0},{thrownVel?.Z ?? 0:F0}) owner={ownerValid}");
             }
             catch (Exception ex)
             {
@@ -2285,6 +2663,684 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
             }
         }
     }
+
+    private void ProcessPendingWeaponSwaps(int replayTick)
+    {
+        if (_pendingWeaponSwaps.Count == 0)
+            return;
+
+        for (var i = _pendingWeaponSwaps.Count - 1; i >= 0; i--)
+        {
+            var sw = _pendingWeaponSwaps[i];
+            if (replayTick < sw.TargetTickIndex)
+                continue;
+            _pendingWeaponSwaps.RemoveAt(i);
+
+            var player = FindPlayer(sw.Steam64, null);
+            if (!IsPawnAlive(player))
+                continue;
+            var pawn = player!.PlayerPawn.Value;
+            if (pawn == null || !pawn.IsValid || pawn.WeaponServices == null)
+                continue;
+            var ws = pawn.WeaponServices;
+
+            CBasePlayerWeapon? otherSame = null;
+            foreach (var h in ws.MyWeapons)
+            {
+                var w = h.Value;
+                if (w is { IsValid: true } && (int)w.Index != sw.DroppedEntityIndex &&
+                    ((sw.WeaponDefIndex > 0 && GetWeaponDefIndex(w) == sw.WeaponDefIndex) ||
+                     string.Equals(w.DesignerName ?? string.Empty, sw.DesignerName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    otherSame = w;
+                    break;
+                }
+            }
+
+            if (otherSame == null)
+            {
+                var consumedGround = TryConsumeMatchingGroundWeapon(
+                    pawn,
+                    sw.DesignerName,
+                    sw.DroppedEntityIndex,
+                    sw.PickupPos,
+                    sw.ExpectedItemId,
+                    sw.ExpectedOrigOwner,
+                    replayTick);
+                if (consumedGround)
+                    _consumedPickupTick[(player.SteamID, sw.WeaponDefIndex)] = replayTick;
+
+                if (sw.IsHolstered)
+                    _holsteredDropProtectActive[player.Slot] = replayTick + 8;
+
+                player.GiveNamedItem(sw.DesignerName);
+                if (sw.WeaponDefIndex > 0)
+                    SyncPlayerWeaponAmmo(player, sw.WeaponDefIndex);
+                if (!sw.IsHolstered)
+                {
+                    var curAct = ws.ActiveWeapon.Value;
+                    if (curAct == null || !curAct.IsValid ||
+                        (sw.WeaponDefIndex > 0 && GetWeaponDefIndex(curAct) != sw.WeaponDefIndex))
+                    {
+                        player.ExecuteClientCommandFromServer($"use {sw.DesignerName}");
+                    }
+                }
+                Server.PrintToConsole(
+                    $"[CSD WEP_SWAP_GIVE] tick={replayTick} player={player.PlayerName} wep={sw.DesignerName} holstered={sw.IsHolstered} consumedGround={consumedGround} active={ws.ActiveWeapon.Value?.DesignerName ?? "null"}");
+            }
+            else
+            {
+                if (sw.WeaponDefIndex > 0)
+                    SyncPlayerWeaponAmmo(player, sw.WeaponDefIndex);
+                if (!sw.IsHolstered)
+                {
+                    var curAct = ws.ActiveWeapon.Value;
+                    if (curAct == null || !curAct.IsValid)
+                        player.ExecuteClientCommandFromServer($"use {sw.DesignerName}");
+                }
+                Server.PrintToConsole(
+                    $"[CSD WEP_SWAP_ALREADY] tick={replayTick} player={player.PlayerName} wep={sw.DesignerName} active={ws.ActiveWeapon.Value?.DesignerName ?? "null"}");
+            }
+        }
+    }
+
+    private void ProcessWeaponPickups(int replayTick)
+    {
+        for (var i = _recentDroppedWeaponEntities.Count - 1; i >= 0; i--)
+        {
+            if (replayTick - _recentDroppedWeaponEntities[i].DropTick > 24)
+                _recentDroppedWeaponEntities.RemoveAt(i);
+        }
+
+        if (_script == null || _script.WeaponPickups.Count == 0)
+            return;
+
+        while (_nextWeaponPickupIdx < _script.WeaponPickups.Count &&
+               _script.WeaponPickups[_nextWeaponPickupIdx].TickIndex <= replayTick)
+        {
+            var pk = _script.WeaponPickups[_nextWeaponPickupIdx++];
+            if (pk.WeaponDefIndex <= 0 || string.IsNullOrWhiteSpace(pk.DesignerName))
+                continue;
+            var player = FindPlayer(pk.Steam64, null);
+            if (!IsPawnAlive(player))
+                continue;
+            var pawn = player!.PlayerPawn.Value;
+            if (pawn == null || !pawn.IsValid)
+                continue;
+
+            if (_consumedPickupTick.TryGetValue((player.SteamID, pk.WeaponDefIndex), out var ct) &&
+                Math.Abs(replayTick - ct) <= 24)
+            {
+                continue;
+            }
+
+            if (TryConsumeMatchingGroundWeapon(
+                    pawn,
+                    pk.DesignerName,
+                    -1,
+                    pk.Pos,
+                    TryParseUlong(pk.ItemId) ?? 0UL,
+                    TryParseUlong(pk.OriginalOwnerSteamId) ?? 0UL,
+                    replayTick))
+            {
+                _weaponPickupsConsumed++;
+                _consumedPickupTick[(player.SteamID, pk.WeaponDefIndex)] = replayTick;
+                Server.PrintToConsole(
+                    $"[CSD WEP_PICKUP_CONSUME] tick={replayTick} player={player.PlayerName} wep={pk.DesignerName} def={pk.WeaponDefIndex}");
+            }
+        }
+    }
+
+    private void ProcessHolsteredCosmeticSwaps(int replayTick)
+    {
+        if (!_active || _script == null || _weaponCosmeticTimelines.Count == 0)
+            return;
+
+        foreach (var ((sid, defIdx), entries) in _weaponCosmeticTimelines)
+        {
+            if (entries.Count < 2)
+                continue;
+            var target = ResolveCosmeticTimelineEntry(entries, replayTick);
+            if (target.PhaseIndex <= 0 || replayTick < target.TickIndex + 10)
+                continue;
+            if (_appliedCosmeticPhase.TryGetValue((sid, defIdx), out var applied) && applied >= target.PhaseIndex)
+                continue;
+            if (_pendingWeaponSwaps.Any(s => string.Equals(s.Steam64, target.Steam64, StringComparison.Ordinal) && s.WeaponDefIndex == defIdx))
+                continue;
+
+            var player = FindPlayer(target.Steam64, null);
+            if (!IsPawnAlive(player))
+                continue;
+            var pawn = player!.PlayerPawn.Value;
+            if (pawn == null || !pawn.IsValid || pawn.WeaponServices == null)
+                continue;
+            var ws = pawn.WeaponServices;
+
+            CBasePlayerWeapon? owned = null;
+            foreach (var h in ws.MyWeapons)
+            {
+                var w = h.Value;
+                if (w is { IsValid: true } && GetWeaponDefIndex(w) == defIdx)
+                {
+                    owned = w;
+                    break;
+                }
+            }
+            if (owned == null || !owned.IsValid)
+                continue;
+
+            var act = ws.ActiveWeapon.Value;
+            if (act is { IsValid: true } && (int)act.Index == (int)owned.Index)
+                continue;
+
+            _appliedCosmeticPhase[(sid, defIdx)] = target.PhaseIndex;
+            var consumedGround = TryConsumeMatchingGroundWeapon(
+                pawn,
+                target.DesignerName,
+                (int)owned.Index,
+                target.PickupPos,
+                TryParseUlong(target.ItemId) ?? 0UL,
+                TryParseUlong(target.OriginalOwnerSteamId) ?? 0UL,
+                replayTick);
+            if (consumedGround)
+                _consumedPickupTick[(sid, defIdx)] = replayTick;
+
+            try
+            {
+                VirtualFunctions.RemovePlayerItemVirtual(ws.Handle, owned.Handle);
+            }
+            catch (Exception ex)
+            {
+                Server.PrintToConsole($"[CSD HOLSTERED_SWAP_ERR] tick={replayTick} player={player.PlayerName} wep={target.DesignerName}: {ex.Message}");
+                continue;
+            }
+
+            var capPlayer = player;
+            var capDesigner = target.DesignerName;
+            var capDef = defIdx;
+            var capPhase = target.PhaseIndex;
+            Server.NextFrame(() =>
+            {
+                if (!_active || !IsPawnAlive(capPlayer))
+                    return;
+                var cp = capPlayer.PlayerPawn.Value;
+                if (cp == null || !cp.IsValid || cp.WeaponServices == null)
+                    return;
+                var csWs = new CCSPlayer_WeaponServices(cp.WeaponServices.Handle);
+                var prevNoAuto = csWs.DisableAutoDeploy;
+                csWs.DisableAutoDeploy = true;
+                try
+                {
+                    capPlayer.GiveNamedItem(capDesigner);
+                }
+                finally
+                {
+                    csWs.DisableAutoDeploy = prevNoAuto;
+                }
+                SyncPlayerWeaponAmmo(capPlayer, capDef);
+                _holsteredSwapsApplied++;
+                Server.PrintToConsole(
+                    $"[CSD HOLSTERED_SWAP] tick={replayTick} player={capPlayer.PlayerName} wep={capDesigner} phase={capPhase} consumedGround={consumedGround}");
+            });
+        }
+    }
+
+    private bool TryConsumeMatchingGroundWeapon(
+        CCSPlayerPawn pawn,
+        string designerName,
+        int excludeEntIdx,
+        float[]? pickupPos,
+        ulong expectedItemId,
+        ulong expectedOrigOwner,
+        int replayTick)
+    {
+        if (string.IsNullOrWhiteSpace(designerName) || pawn.AbsOrigin == null)
+            return false;
+
+        var pOrigin = pawn.AbsOrigin;
+        var hasPickupPos = pickupPos is { Length: >= 3 };
+        var refX = hasPickupPos ? pickupPos![0] : pOrigin.X;
+        var refY = hasPickupPos ? pickupPos![1] : pOrigin.Y;
+        var refZ = hasPickupPos ? pickupPos![2] : pOrigin.Z;
+
+        CBasePlayerWeapon? bestGround = null;
+        var bestScore = double.NegativeInfinity;
+
+        foreach (var gw in Utilities.FindAllEntitiesByDesignerName<CBasePlayerWeapon>(designerName))
+        {
+            if (gw == null || !gw.IsValid || gw.OwnerEntity.IsValid || gw.AbsOrigin == null)
+                continue;
+            var gwIdx = (int)gw.Index;
+            if (excludeEntIdx > 0 && gwIdx == excludeEntIdx)
+                continue;
+
+            var recentlyDropped = false;
+            for (var ri = _recentDroppedWeaponEntities.Count - 1; ri >= 0; ri--)
+            {
+                var rd = _recentDroppedWeaponEntities[ri];
+                if (rd.EntityIndex == gwIdx && (replayTick - rd.DropTick) <= 16)
+                {
+                    recentlyDropped = true;
+                    break;
+                }
+            }
+            if (recentlyDropped)
+                continue;
+
+            var dx = gw.AbsOrigin.X - refX;
+            var dy = gw.AbsOrigin.Y - refY;
+            var dz = gw.AbsOrigin.Z - refZ;
+            var distToRef = MathF.Sqrt(dx * dx + dy * dy + dz * dz);
+
+            var pdx = gw.AbsOrigin.X - pOrigin.X;
+            var pdy = gw.AbsOrigin.Y - pOrigin.Y;
+            var pdz = gw.AbsOrigin.Z - pOrigin.Z;
+            var distToPawn = MathF.Sqrt(pdx * pdx + pdy * pdy + pdz * pdz);
+            var effDist = MathF.Min(distToRef, distToPawn);
+
+            var groundItemId = gw.AttributeManager?.Item?.ItemID ?? 0UL;
+            var groundOrigOwner = ((ulong)gw.OriginalOwnerXuidHigh << 32) | gw.OriginalOwnerXuidLow;
+            var itemMatch = expectedItemId > 0 && groundItemId == expectedItemId;
+            var ownerMatch = expectedOrigOwner > 0 && groundOrigOwner == expectedOrigOwner;
+
+            var maxAllowedDist = itemMatch ? 400.0f : (ownerMatch ? 256.0f : 180.0f);
+            if (effDist > maxAllowedDist)
+                continue;
+
+            var tieDist = hasPickupPos ? distToRef : distToPawn;
+            var score = (itemMatch ? 1_000_000.0 : 0.0)
+                      + (ownerMatch ? 10_000.0 : 0.0)
+                      - tieDist;
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestGround = gw;
+            }
+        }
+
+        if (bestGround == null || !bestGround.IsValid)
+            return false;
+
+        bestGround.Remove();
+        return true;
+    }
+
+    private void InitNativeCosmeticFunctions()
+    {
+        _nativeCosmeticsReady = false;
+        try
+        {
+            var isLinux = RuntimeInformation.IsOSPlatform(OSPlatform.Linux);
+            _fnSetAttributeByName = new MemoryFunctionWithReturn<nint, string, float, nint>(
+                isLinux ? DefaultSigSetAttributeByNameLinux : DefaultSigSetAttributeByNameWin);
+            _fnEconItemViewCtor = new MemoryFunctionWithReturn<nint, nint>(
+                isLinux ? DefaultSigEconItemViewCtorLinux : DefaultSigEconItemViewCtorWin);
+            if (!isLinux)
+            {
+                _fnEconItemViewDtor = new MemoryFunctionWithReturn<nint, int, nint>(DefaultSigEconItemViewDtorWin);
+            }
+            _nativeCosmeticsReady = !isLinux;
+        }
+        catch (Exception ex)
+        {
+            Server.PrintToConsole($"[CSD WARN] InitNativeCosmeticFunctions failed: {ex.Message}");
+            _fnSetAttributeByName = null;
+            _fnEconItemViewCtor = null;
+            _fnEconItemViewDtor = null;
+            _nativeCosmeticsReady = false;
+        }
+    }
+
+    private void DisposeCosmeticItemViews()
+    {
+        if (_cosmeticItemViews.Count == 0)
+            return;
+        foreach (var ptr in _cosmeticItemViews.Values)
+        {
+            if (ptr == IntPtr.Zero)
+                continue;
+            try
+            {
+                _fnEconItemViewDtor?.Invoke(ptr, 0);
+            }
+            catch { }
+            try
+            {
+                Marshal.FreeHGlobal(ptr);
+            }
+            catch { }
+        }
+        _cosmeticItemViews.Clear();
+    }
+
+    private static CCSPlayerController? GetPlayerFromItemServices(IntPtr itemServicesPtr)
+    {
+        if (itemServicesPtr == IntPtr.Zero)
+            return null;
+        var itemServices = new CCSPlayer_ItemServices(itemServicesPtr);
+        var pawn = itemServices.Pawn.Value;
+        if (pawn == null || !pawn.IsValid)
+            return null;
+        var ctrlEnt = pawn.Controller.Value;
+        if (ctrlEnt == null || !ctrlEnt.IsValid)
+            return null;
+        var player = new CCSPlayerController(ctrlEnt.Handle);
+        if (!player.IsValid || !player.IsBot || player.IsHLTV)
+            return null;
+        return player;
+    }
+
+    private static DirectorWeaponCosmeticEntry ResolveCosmeticTimelineEntry(List<DirectorWeaponCosmeticEntry> entries, int replayTick)
+    {
+        var chosen = entries[0];
+        for (var i = 1; i < entries.Count; i++)
+        {
+            var gap = entries[i].TickIndex - entries[i - 1].TickIndex;
+            var lead = Math.Min(4, Math.Max(0, gap / 2));
+            if (replayTick + lead >= entries[i].TickIndex)
+                chosen = entries[i];
+            else
+                break;
+        }
+        return chosen;
+    }
+
+    private static ulong? TryParseUlong(string? s)
+        => !string.IsNullOrWhiteSpace(s) && ulong.TryParse(s.Trim(), out var v) ? v : null;
+
+    private void RebuildGroundWeaponAlignStates()
+    {
+        _groundWeaponAlignStates.Clear();
+        _alignedGroundEntityIndices.Clear();
+        if (_script == null || _script.GroundWeaponAligns.Count == 0)
+            return;
+        foreach (var al in _script.GroundWeaponAligns)
+        {
+            if (al == null || string.IsNullOrWhiteSpace(al.DesignerName) || al.Pos.Length < 3)
+                continue;
+            _groundWeaponAlignStates.Add(new GroundWeaponAlignState
+            {
+                Align = al,
+                ExpectedOrigOwner = TryParseUlong(al.OriginalOwnerSteamId) ?? 0UL,
+                Done = false
+            });
+        }
+    }
+
+    private void ProcessGroundWeaponAligns(int replayTick)
+    {
+        if (_groundWeaponAlignStates.Count == 0)
+            return;
+
+        for (var i = 0; i < _groundWeaponAlignStates.Count; i++)
+        {
+            var st = _groundWeaponAlignStates[i];
+            if (st.Done)
+                continue;
+            var al = st.Align;
+            if (replayTick < al.TickIndex)
+                break;
+            if (replayTick > al.ExpireTickIndex)
+            {
+                st.Done = true;
+                continue;
+            }
+
+            CBasePlayerWeapon? bestGw = null;
+            var bestScore = double.NegativeInfinity;
+            var tx = al.Pos[0];
+            var ty = al.Pos[1];
+
+            foreach (var gw in Utilities.FindAllEntitiesByDesignerName<CBasePlayerWeapon>(al.DesignerName))
+            {
+                if (gw == null || !gw.IsValid || gw.OwnerEntity.IsValid || gw.AbsOrigin == null)
+                    continue;
+                var gwIdx = (int)gw.Index;
+                if (_alignedGroundEntityIndices.Contains(gwIdx))
+                    continue;
+
+                var dx = gw.AbsOrigin.X - tx;
+                var dy = gw.AbsOrigin.Y - ty;
+                var dist2d = MathF.Sqrt(dx * dx + dy * dy);
+                if (dist2d > 280.0f)
+                    continue;
+
+                var groundOrigOwner = ((ulong)gw.OriginalOwnerXuidHigh << 32) | gw.OriginalOwnerXuidLow;
+                var ownerMatch = st.ExpectedOrigOwner > 0 && groundOrigOwner == st.ExpectedOrigOwner;
+                var score = (ownerMatch ? 10_000.0 : 0.0) - dist2d;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestGw = gw;
+                }
+            }
+
+            if (bestGw == null || !bestGw.IsValid)
+                continue;
+
+            var oldPos = bestGw.AbsOrigin;
+            var oldX = oldPos?.X ?? 0f;
+            var oldY = oldPos?.Y ?? 0f;
+            var oldZ = oldPos?.Z ?? 0f;
+            var targetPos = new Vector(al.Pos[0], al.Pos[1], al.Pos[2]);
+            bestGw.Teleport(targetPos, null, new Vector(0f, 0f, -20f));
+            _alignedGroundEntityIndices.Add((int)bestGw.Index);
+            st.Done = true;
+            _groundWeaponsAligned++;
+            var matchedOwner = st.ExpectedOrigOwner > 0 &&
+                ((((ulong)bestGw.OriginalOwnerXuidHigh << 32) | bestGw.OriginalOwnerXuidLow) == st.ExpectedOrigOwner);
+            Server.PrintToConsole(
+                $"[CSD WEP_ALIGN] tick={replayTick} wep={al.DesignerName} ent={(int)bestGw.Index} from=({oldX:F1},{oldY:F1},{oldZ:F1}) to=({al.Pos[0]:F1},{al.Pos[1]:F1},{al.Pos[2]:F1}) ownerMatch={matchedOwner}");
+        }
+    }
+
+    private HookResult OnGiveNamedItemPre(DynamicHook hook)
+    {
+        if (!_active || _script == null)
+            return HookResult.Continue;
+        var hasProtect = _holsteredDropProtectActive.Count > 0;
+        var hasCosmetics = _nativeCosmeticsReady && _weaponCosmeticTimelines.Count > 0;
+        if (!hasProtect && !hasCosmetics)
+            return HookResult.Continue;
+        try
+        {
+            var itemSvcPtr = hook.GetParam<IntPtr>(0);
+            var itemName = hook.GetParam<string>(1);
+            if (string.IsNullOrWhiteSpace(itemName))
+                return HookResult.Continue;
+            var player = GetPlayerFromItemServices(itemSvcPtr);
+            if (player == null)
+                return HookResult.Continue;
+
+            var replayTick = Math.Max(0, Server.TickCount - _liveStartTick);
+            var defIdx = GetDesignerWeaponDefIndex(itemName);
+            if (defIdx > 0 && _holsteredDropProtectActive.TryGetValue(player.Slot, out var protectUntil))
+            {
+                if (replayTick <= protectUntil)
+                {
+                    var ws = player.PlayerPawn.Value?.WeaponServices;
+                    if (ws != null && ws.Handle != IntPtr.Zero)
+                    {
+                        var csWs = new CCSPlayer_WeaponServices(ws.Handle);
+                        _savedAutoDeployForGive[player.Slot] = csWs.DisableAutoDeploy;
+                        csWs.DisableAutoDeploy = true;
+                        Server.PrintToConsole(
+                            $"[CSD HOLSTER_PROTECT_PRE] tick={replayTick} player={player.PlayerName} wep={itemName} def={defIdx}");
+                    }
+                }
+                else
+                {
+                    _holsteredDropProtectActive.Remove(player.Slot);
+                }
+            }
+
+            if (!hasCosmetics || defIdx <= 0 ||
+                !_weaponCosmeticTimelines.TryGetValue((player.SteamID, defIdx), out var timeline) || timeline.Count == 0)
+                return HookResult.Continue;
+
+            var entry = ResolveCosmeticTimelineEntry(timeline, replayTick);
+            var prevView = hook.GetParam<IntPtr>(3);
+            if (entry.IsStock)
+            {
+                hook.SetParam<IntPtr>(3, IntPtr.Zero);
+                _pendingGiveCosmeticPost[player.Slot] = (defIdx, entry);
+                _appliedCosmeticPhase[(player.SteamID, defIdx)] = entry.PhaseIndex;
+                Server.PrintToConsole(
+                    $"[CSD COSMETIC_PRE] tick={replayTick} player={player.PlayerName} wep={itemName} phase={entry.PhaseIndex} stock=True prevView=0x{prevView.ToInt64():X} newView=0x0");
+            }
+            else if (TryPrepareOverrideItemView(player, entry, out var viewPtr))
+            {
+                hook.SetParam<IntPtr>(3, viewPtr);
+                _pendingGiveCosmeticPost[player.Slot] = (defIdx, entry);
+                _appliedCosmeticPhase[(player.SteamID, defIdx)] = entry.PhaseIndex;
+                Server.PrintToConsole(
+                    $"[CSD COSMETIC_PRE] tick={replayTick} player={player.PlayerName} wep={itemName} phase={entry.PhaseIndex} pk={entry.PaintKit} wear={entry.Wear:F4} seed={entry.Seed} cname='{entry.CustomName ?? ""}' stickers={entry.Stickers.Count} prevView=0x{prevView.ToInt64():X} newView=0x{viewPtr.ToInt64():X}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Server.PrintToConsole($"[CSD COSMETIC_PRE_ERR] {ex.Message}");
+        }
+        return HookResult.Continue;
+    }
+
+    private HookResult OnGiveNamedItemPost(DynamicHook hook)
+    {
+        if (!_active || (_savedAutoDeployForGive.Count == 0 && _pendingGiveCosmeticPost.Count == 0))
+            return HookResult.Continue;
+        try
+        {
+            var player = GetPlayerFromItemServices(hook.GetParam<IntPtr>(0));
+            if (player == null)
+                return HookResult.Continue;
+
+            if (_savedAutoDeployForGive.Remove(player.Slot, out var savedAutoDeploy))
+            {
+                _holsteredDropProtectActive.Remove(player.Slot);
+                var ws = player.PlayerPawn.Value?.WeaponServices;
+                if (ws != null && ws.Handle != IntPtr.Zero)
+                    new CCSPlayer_WeaponServices(ws.Handle).DisableAutoDeploy = savedAutoDeploy;
+            }
+
+            if (!_pendingGiveCosmeticPost.Remove(player.Slot, out var ov))
+                return HookResult.Continue;
+            var retPtr = hook.GetReturn<IntPtr>();
+            if (retPtr == IntPtr.Zero)
+                return HookResult.Continue;
+            var weapon = new CBasePlayerWeapon(retPtr);
+            if (!weapon.IsValid)
+                return HookResult.Continue;
+
+            var origSteamId = ov.Entry.IsStock ? 0UL : (TryParseUlong(ov.Entry.OriginalOwnerSteamId) ?? player.SteamID);
+            var lo = (uint)(origSteamId & 0xFFFFFFFFUL);
+            var hi = (uint)(origSteamId >> 32);
+            if (weapon.OriginalOwnerXuidLow != lo)
+            {
+                weapon.OriginalOwnerXuidLow = lo;
+                Utilities.SetStateChanged(weapon, "CEconEntity", "m_OriginalOwnerXuidLow");
+            }
+            if (weapon.OriginalOwnerXuidHigh != hi)
+            {
+                weapon.OriginalOwnerXuidHigh = hi;
+                Utilities.SetStateChanged(weapon, "CEconEntity", "m_OriginalOwnerXuidHigh");
+            }
+            _cosmeticOverridesApplied++;
+        }
+        catch (Exception ex)
+        {
+            Server.PrintToConsole($"[CSD COSMETIC_POST_ERR] {ex.Message}");
+        }
+        return HookResult.Continue;
+    }
+
+    private bool TryPrepareOverrideItemView(CCSPlayerController player, DirectorWeaponCosmeticEntry entry, out IntPtr viewPtr)
+    {
+        viewPtr = IntPtr.Zero;
+        if (_fnSetAttributeByName == null || _fnEconItemViewCtor == null || entry.WeaponDefIndex <= 0)
+            return false;
+
+        var key = (player.Slot, entry.WeaponDefIndex);
+        if (!_cosmeticItemViews.TryGetValue(key, out viewPtr) || viewPtr == IntPtr.Zero)
+        {
+            var size = Schema.GetClassSize("CEconItemView");
+            if (size <= 0)
+                return false;
+            var alloc = Marshal.AllocHGlobal(size);
+            try
+            {
+                _fnEconItemViewCtor.Invoke(alloc);
+                viewPtr = alloc;
+                _cosmeticItemViews[key] = viewPtr;
+            }
+            catch
+            {
+                Marshal.FreeHGlobal(alloc);
+                viewPtr = IntPtr.Zero;
+                return false;
+            }
+        }
+
+        var view = new CEconItemView(viewPtr);
+        var netAttrs = view.NetworkedDynamicAttributes;
+        var baseAttrs = view.AttributeList;
+        if (netAttrs.Handle == IntPtr.Zero || baseAttrs.Handle == IntPtr.Zero)
+            return false;
+
+        var origSteamId = TryParseUlong(entry.OriginalOwnerSteamId) ?? player.SteamID;
+        var itemId = TryParseUlong(entry.ItemId) ?? 0UL;
+        if (itemId == 0UL)
+            itemId = _nextSyntheticItemId++;
+
+        view.Initialized = true;
+        view.ItemDefinitionIndex = (ushort)entry.WeaponDefIndex;
+        view.AccountID = entry.ItemAccountId.HasValue ? (uint)entry.ItemAccountId.Value : (uint)(origSteamId & 0xFFFFFFFFUL);
+        view.EntityQuality = entry.Quality ?? (entry.StattrakCounter.HasValue ? 9 : 4);
+        view.ItemID = itemId;
+        view.ItemIDLow = (uint)(itemId & 0xFFFFFFFFUL);
+        view.ItemIDHigh = (uint)(itemId >> 32);
+        view.CustomName = entry.CustomName ?? string.Empty;
+
+        netAttrs.Attributes.RemoveAll();
+        baseAttrs.Attributes.RemoveAll();
+
+        void ApplyAttributes(CAttributeList list)
+        {
+            if (entry.PaintKit > 0)
+            {
+                _fnSetAttributeByName.Invoke(list.Handle, "set item texture prefab", entry.PaintKit);
+                _fnSetAttributeByName.Invoke(list.Handle, "set item texture seed", entry.Seed);
+                _fnSetAttributeByName.Invoke(list.Handle, "set item texture wear", entry.Wear);
+            }
+            if (entry.StattrakCounter.HasValue)
+            {
+                _fnSetAttributeByName.Invoke(list.Handle, "kill eater", BitConverter.Int32BitsToSingle(entry.StattrakCounter.Value));
+                _fnSetAttributeByName.Invoke(list.Handle, "kill eater score type", 0f);
+            }
+            foreach (var s in entry.Stickers)
+            {
+                if (s.Slot < 0 || s.Slot > 4 || s.StickerId <= 0)
+                    continue;
+                var pfx = $"sticker slot {s.Slot}";
+                _fnSetAttributeByName.Invoke(list.Handle, pfx + " id", BitConverter.UInt32BitsToSingle((uint)s.StickerId));
+                _fnSetAttributeByName.Invoke(list.Handle, pfx + " schema", 0f);
+                _fnSetAttributeByName.Invoke(list.Handle, pfx + " wear", s.Wear);
+                if (s.Rotation.HasValue)
+                    _fnSetAttributeByName.Invoke(list.Handle, pfx + " rotation", s.Rotation.Value);
+                if (MathF.Abs(s.OffsetX) > 1e-6f)
+                    _fnSetAttributeByName.Invoke(list.Handle, pfx + " offset x", s.OffsetX);
+                if (MathF.Abs(s.OffsetY) > 1e-6f)
+                    _fnSetAttributeByName.Invoke(list.Handle, pfx + " offset y", s.OffsetY);
+                if (s.Scale.HasValue)
+                    _fnSetAttributeByName.Invoke(list.Handle, pfx + " scale", s.Scale.Value);
+            }
+        }
+
+        ApplyAttributes(netAttrs);
+        ApplyAttributes(baseAttrs);
+        return true;
+    }
+
+
 
     private static bool MatchesWeaponDrop(CBasePlayerWeapon weapon, DirectorPlayerWeaponDrop wd)
     {
@@ -2474,11 +3530,8 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
            name.Contains("c4", StringComparison.OrdinalIgnoreCase) ||
            name.Contains("taser", StringComparison.OrdinalIgnoreCase);
 
-    private static int GetWeaponDefIndex(CBasePlayerWeapon weapon)
-    {
-        var attrDef = weapon.AttributeManager?.Item?.ItemDefinitionIndex ?? 0;
-        if (attrDef > 0) return attrDef;
-        return (weapon.DesignerName ?? string.Empty).ToLowerInvariant() switch
+    private static int GetDesignerWeaponDefIndex(string? designerName)
+        => (designerName ?? string.Empty).ToLowerInvariant() switch
         {
             "weapon_deagle" => 1,
             "weapon_elite" => 2,
@@ -2516,6 +3569,12 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
             "weapon_revolver" => 64,
             _ => -1
         };
+
+    private static int GetWeaponDefIndex(CBasePlayerWeapon weapon)
+    {
+        var attrDef = weapon.AttributeManager?.Item?.ItemDefinitionIndex ?? 0;
+        if (attrDef > 0) return attrDef;
+        return GetDesignerWeaponDefIndex(weapon.DesignerName);
     }
 
     private static Vector ToVec(float[] xyz)
@@ -2881,6 +3940,7 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
             : FindPlayer(kill.AssisterSteam64, null);
 
         var victimPawn = victim.PlayerPawn.Value;
+        CaptureAndFreezeDeathAngles(victim, victimPawn);
         var killerPawn = killer?.PlayerPawn.Value;
         var distanceMeters = 0.0f;
         if (victimPawn is { IsValid: true, AbsOrigin: not null } &&
@@ -3216,6 +4276,22 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
         _handledProjectileEntities.Clear();
         _activeProjectiles.Clear();
         _trackedWeaponDropArcs.Clear();
+        _pendingWeaponSwaps.Clear();
+        _pendingGiveCosmeticPost.Clear();
+        _appliedCosmeticPhase.Clear();
+        _consumedPickupTick.Clear();
+        _recentDroppedWeaponEntities.Clear();
+        _nextWeaponPickupIdx = 0;
+        _cosmeticOverridesApplied = 0;
+        _weaponPickupsConsumed = 0;
+        _holsteredSwapsApplied = 0;
+        _holsteredDropsFired = 0;
+        _groundWeaponsAligned = 0;
+        _holsteredDropProtectActive.Clear();
+        _savedAutoDeployForGive.Clear();
+        _frozenDeathAnglesBySlot.Clear();
+        _deathAngleSnapsPrevented = 0;
+        RebuildGroundWeaponAlignStates();
         _roundKillsBySlot.Clear();
         _roundHsBySlot.Clear();
         _expectedHealthBySlot.Clear();
@@ -3289,7 +4365,10 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
         public List<DirectorSmoke> Smokes { get; set; } = new();
         public List<DirectorZoomChange> ZoomChanges { get; set; } = new();
         public List<DirectorPlayerWeaponDrop> PlayerWeaponDrops { get; set; } = new();
+        public List<DirectorWeaponPickup> WeaponPickups { get; set; } = new();
+        public List<DirectorWeaponCosmeticEntry> WeaponCosmeticTimeline { get; set; } = new();
         public List<DirectorDroppedWeapon> DroppedWeapons { get; set; } = new();
+        public List<DirectorGroundWeaponAlign> GroundWeaponAligns { get; set; } = new();
         public List<DirectorProjectile> Projectiles { get; set; } = new();
         public Dictionary<string, DirectorWeaponAmmoSpec> WeaponAmmoSpecs { get; set; } = new();
         public List<DirectorAmmoChange> AmmoChanges { get; set; } = new();
@@ -3324,6 +4403,90 @@ public sealed class CsgoHighlightDirectorPlugin : BasePlugin
         public float EyePitch { get; set; }
         public float EyeYaw { get; set; }
         public float[]? InitVel { get; set; }
+        public bool IsSameWeaponSwap { get; set; }
+        public int SwapEquipTickIndex { get; set; } = -1;
+        public float[]? SwapPickupPos { get; set; }
+        public string? SwapPickupOriginalOwnerSteamId { get; set; }
+        public string? SwapPickupItemId { get; set; }
+        public bool IsHolstered { get; set; }
+    }
+
+    private sealed class DirectorGroundWeaponAlign
+    {
+        public int Tick { get; set; }
+        public int TickIndex { get; set; }
+        public int ExpireTickIndex { get; set; }
+        public int FirstTickIndex { get; set; }
+        public int WeaponDefIndex { get; set; }
+        public string DesignerName { get; set; } = string.Empty;
+        public float[] Pos { get; set; } = Array.Empty<float>();
+        public int PaintKit { get; set; }
+        public string? OriginalOwnerSteamId { get; set; }
+    }
+
+    private sealed class GroundWeaponAlignState
+    {
+        public DirectorGroundWeaponAlign Align { get; init; } = null!;
+        public ulong ExpectedOrigOwner { get; init; }
+        public bool Done { get; set; }
+    }
+
+    private sealed class PendingWeaponSwap
+    {
+        public string Steam64 { get; set; } = string.Empty;
+        public int WeaponDefIndex { get; set; }
+        public string DesignerName { get; set; } = string.Empty;
+        public int DroppedEntityIndex { get; set; }
+        public int TargetTickIndex { get; set; }
+        public float[]? PickupPos { get; set; }
+        public ulong ExpectedItemId { get; set; }
+        public ulong ExpectedOrigOwner { get; set; }
+        public bool IsHolstered { get; set; }
+    }
+
+    private sealed class DirectorWeaponPickup
+    {
+        public int Tick { get; set; }
+        public int TickIndex { get; set; }
+        public string Steam64 { get; set; } = string.Empty;
+        public int WeaponDefIndex { get; set; }
+        public string DesignerName { get; set; } = string.Empty;
+        public float[]? Pos { get; set; }
+        public string? OriginalOwnerSteamId { get; set; }
+        public string? ItemId { get; set; }
+    }
+
+    private sealed class DirectorWeaponCosmeticEntry
+    {
+        public int Tick { get; set; }
+        public int TickIndex { get; set; }
+        public string Steam64 { get; set; } = string.Empty;
+        public int WeaponDefIndex { get; set; }
+        public string DesignerName { get; set; } = string.Empty;
+        public int PhaseIndex { get; set; }
+        public bool IsStock { get; set; }
+        public int PaintKit { get; set; }
+        public int Seed { get; set; }
+        public float Wear { get; set; }
+        public int? Quality { get; set; }
+        public int? StattrakCounter { get; set; }
+        public string? OriginalOwnerSteamId { get; set; }
+        public long? ItemAccountId { get; set; }
+        public string? ItemId { get; set; }
+        public string? CustomName { get; set; }
+        public List<DirectorWeaponStickerEntry> Stickers { get; set; } = new();
+        public float[]? PickupPos { get; set; }
+    }
+
+    private sealed class DirectorWeaponStickerEntry
+    {
+        public int Slot { get; set; }
+        public int StickerId { get; set; }
+        public float Wear { get; set; }
+        public float OffsetX { get; set; }
+        public float OffsetY { get; set; }
+        public float? Scale { get; set; }
+        public float? Rotation { get; set; }
     }
 
     private sealed class DirectorDroppedWeapon
