@@ -96,7 +96,7 @@ namespace CSGO2CS2App {
 $script:Root = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $script:SettingsPath = Join-Path $script:Root 'settings.json'
 $script:MapProfilesPath = Join-Path $script:Root 'tools\cs2-replay-cache\map-profiles.json'
-$script:AppVersion = '1.1.6'
+$script:AppVersion = '1.1.7'
 $script:GitHubRepo = 'Lov1nglife/csgo2cs2-demo-converter'
 $script:LatestReleaseInfo = $null
 $script:UpdateCheckState = $null
@@ -219,6 +219,7 @@ $script:I18n = @{
         OutDirLbl        = '导出目录'
         ChangeBtn        = '更改…'
         OpenBtn          = '打开'
+        ChkFastRecord    = '极速无损录制 4x（推荐；取消勾选则使用 1x 原速兼容模式）'
         ChkOverwrite     = '覆盖同名 CS2 .dem（取消则复用已导出缓存）'
         ChkFetchAvatars  = '转换时在线拉取 Steam 当前头像（默认关闭，优先本地头像）'
         Sec04            = '选择回合与导出'
@@ -372,6 +373,7 @@ $script:I18n = @{
         OutDirLbl        = 'Output Dir'
         ChangeBtn        = 'Browse…'
         OpenBtn          = 'Open'
+        ChkFastRecord    = 'Fast lossless recording 4x (recommended; uncheck for 1x)'
         ChkOverwrite     = 'Overwrite existing CS2 .dem (uncheck to reuse cache)'
         ChkFetchAvatars  = 'Fetch current Steam avatars online (default off, local first)'
         Sec04            = 'SELECT ROUNDS & EXPORT'
@@ -3556,6 +3558,7 @@ function Load-AppSettings {
     $defClipPre = 8
     $defClipPost = 4
     $defAvatarBg = 'auto'
+    $defFastRecord = $true
     if (Test-Path -LiteralPath $script:SettingsPath -PathType Leaf) {
         try {
             $raw = [IO.File]::ReadAllText($script:SettingsPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
@@ -3570,6 +3573,7 @@ function Load-AppSettings {
                 if ($raw.PSObject.Properties['clipPreSec']) { $defClipPre = [Math]::Max(1, [Math]::Min(60, [int]$raw.clipPreSec)) }
                 if ($raw.PSObject.Properties['clipPostSec']) { $defClipPost = [Math]::Max(1, [Math]::Min(30, [int]$raw.clipPostSec)) }
                 if ($raw.PSObject.Properties['avatarBgMode'] -and ([string]$raw.avatarBgMode -in @('auto', 'dark_invert', 'black', 'soft_white', 'white', 'gray'))) { $defAvatarBg = [string]$raw.avatarBgMode }
+                if ($raw.PSObject.Properties['fastRecord']) { $defFastRecord = [bool]$raw.fastRecord }
             }
         } catch {}
     }
@@ -3584,6 +3588,7 @@ function Load-AppSettings {
         clipPreSec         = $defClipPre
         clipPostSec        = $defClipPost
         avatarBgMode       = $defAvatarBg
+        fastRecord         = $defFastRecord
     }
     $foundExe = Find-Cs2ExePath
     if (-not [string]::IsNullOrWhiteSpace($foundExe)) { $script:Settings.cs2ExePath = $foundExe }
@@ -3601,6 +3606,7 @@ function Save-AppSettings {
         $cOnly = if ($null -ne $chkClipOnly) { [bool]$chkClipOnly.Checked } else { [bool]$script:Settings.clipOnly }
         $cPre  = if ($null -ne $numClipPre)  { [int]$numClipPre.Value }   else { [int]$script:Settings.clipPreSec }
         $cPost = if ($null -ne $numClipPost) { [int]$numClipPost.Value }  else { [int]$script:Settings.clipPostSec }
+        $fRec  = if ($null -ne $chkFastRecord) { [bool]$chkFastRecord.Checked } else { [bool]$script:Settings.fastRecord }
         $obj = @{
             cs2ExePath         = [string]$script:Settings.cs2ExePath
             outputDir          = $outText
@@ -3612,6 +3618,7 @@ function Save-AppSettings {
             clipPreSec         = $cPre
             clipPostSec        = $cPost
             avatarBgMode       = [string]$script:Settings.avatarBgMode
+            fastRecord         = $fRec
         }
         [IO.File]::WriteAllText($script:SettingsPath, ($obj | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
     } catch {}
@@ -3841,21 +3848,21 @@ $script:CopyPredictTimer.Add_Tick({
 })
 
 # Left Column Cards (X=20, W=438)
-$cardDemo = New-Panel $form (Dpx 20) (Dpx 122) (Dpx 438) (Dpx 140) -Card -Elevated
+$cardDemo = New-Panel $form (Dpx 20) (Dpx 122) (Dpx 438) (Dpx 134) -Card -Elevated
 $cardDemo.CornerRadius = 12
-$lblSec01 = Add-SectionHeader $cardDemo '01' (T 'Sec01') (Dpx 16) (Dpx 12) (Dpx 286)
-$lblDropHint = New-Label $cardDemo (T 'DropHint') (Dpx 310) (Dpx 11) (Dpx 112) (Dpx 20) -FontSize 8.25 -Color $script:Theme.Muted
+$lblSec01 = Add-SectionHeader $cardDemo '01' (T 'Sec01') (Dpx 16) (Dpx 10) (Dpx 286)
+$lblDropHint = New-Label $cardDemo (T 'DropHint') (Dpx 310) (Dpx 9) (Dpx 112) (Dpx 20) -FontSize 8.25 -Color $script:Theme.Muted
 $lblDropHint.TextAlign = [Drawing.ContentAlignment]::MiddleRight
-$demoBox = New-InputBox $cardDemo (Dpx 16) (Dpx 40) (Dpx 406) (Dpx 32) 9
+$demoBox = New-InputBox $cardDemo (Dpx 16) (Dpx 36) (Dpx 406) (Dpx 30) 9
 $demoBox.Panel.CornerRadius = 7
 $txtDemo = $demoBox.TextBox
-$btnBrowseDemo  = New-Button $cardDemo (T 'BrowseDem') (Dpx 16)  (Dpx 80) (Dpx 118) (Dpx 30)
-$btnRecentDemos = New-Button $cardDemo (T 'Recent')    (Dpx 142) (Dpx 80) (Dpx 76)  (Dpx 30)
-$btnParseDemo   = New-Button $cardDemo (T 'ParseDem')  (Dpx 226) (Dpx 80) (Dpx 196) (Dpx 30) $true
-$lblDemoMeta    = New-Label  $cardDemo (T 'MetaEmpty') (Dpx 16)  (Dpx 115) (Dpx 406) (Dpx 20) -FontSize 8.25 -Color $script:Theme.Muted
+$btnBrowseDemo  = New-Button $cardDemo (T 'BrowseDem') (Dpx 16)  (Dpx 74) (Dpx 118) (Dpx 30)
+$btnRecentDemos = New-Button $cardDemo (T 'Recent')    (Dpx 142) (Dpx 74) (Dpx 76)  (Dpx 30)
+$btnParseDemo   = New-Button $cardDemo (T 'ParseDem')  (Dpx 226) (Dpx 74) (Dpx 196) (Dpx 30) $true
+$lblDemoMeta    = New-Label  $cardDemo (T 'MetaEmpty') (Dpx 16)  (Dpx 109) (Dpx 406) (Dpx 20) -FontSize 8.25 -Color $script:Theme.Muted
 $recentMenu = New-Object Windows.Forms.ContextMenuStrip
 
-$cardMap = New-Panel $form (Dpx 20) (Dpx 274) (Dpx 438) (Dpx 256) -Card -Elevated
+$cardMap = New-Panel $form (Dpx 20) (Dpx 266) (Dpx 438) (Dpx 252) -Card -Elevated
 $cardMap.CornerRadius = 12
 $lblSec02 = Add-SectionHeader $cardMap '02' (T 'Sec02') (Dpx 16) (Dpx 12) (Dpx 406)
 $lblTargetMapTitle = New-Label $cardMap (T 'TargetMapLbl') (Dpx 16) (Dpx 45) (Dpx 84) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
@@ -3907,35 +3914,42 @@ $btnReadyRefresh = New-Button $mapReadyCard (T 'RefreshMaps') (Dpx 148) (Dpx 55)
 $btnReadyWs.Pill = $true; $btnReadyRefresh.Pill = $true
 
 # Card 03 Avatar & Output Settings
-$cardExportCfg = New-Panel $form (Dpx 20) (Dpx 542) (Dpx 438) (Dpx 168) -Card -Elevated
+$cardExportCfg = New-Panel $form (Dpx 20) (Dpx 528) (Dpx 438) (Dpx 182) -Card -Elevated
 $cardExportCfg.CornerRadius = 12
 $cardExportCfg.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Bottom -bor [Windows.Forms.AnchorStyles]::Left
-$lblSec03 = Add-SectionHeader $cardExportCfg '03' (T 'Sec03') (Dpx 16) (Dpx 12) (Dpx 276)
-$lblVacBadge = New-Label $cardExportCfg (T 'VacClean') (Dpx 298) (Dpx 12) (Dpx 124) (Dpx 20) -FontSize 8.25 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.SuccessFg
+$lblSec03 = Add-SectionHeader $cardExportCfg '03' (T 'Sec03') (Dpx 16) (Dpx 10) (Dpx 276)
+$lblVacBadge = New-Label $cardExportCfg (T 'VacClean') (Dpx 298) (Dpx 10) (Dpx 124) (Dpx 20) -FontSize 8.25 -Style ([Drawing.FontStyle]::Bold) -Color $script:Theme.SuccessFg
 $lblVacBadge.TextAlign = [Drawing.ContentAlignment]::MiddleRight
 
-$btnAvatars    = New-Button $cardExportCfg (T 'AvatarsBtn') (Dpx 16) (Dpx 42) (Dpx 130) (Dpx 30)
-$lblAvatarInfo = New-Label  $cardExportCfg (T 'AvatarEmpty') (Dpx 156) (Dpx 45) (Dpx 266) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
+$btnAvatars    = New-Button $cardExportCfg (T 'AvatarsBtn') (Dpx 16) (Dpx 38) (Dpx 130) (Dpx 28)
+$lblAvatarInfo = New-Label  $cardExportCfg (T 'AvatarEmpty') (Dpx 156) (Dpx 41) (Dpx 266) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
 
-$lblOutDirTitle = New-Label $cardExportCfg (T 'OutDirLbl') (Dpx 16) (Dpx 84) (Dpx 66) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
-$outDirBox = New-InputBox $cardExportCfg (Dpx 86) (Dpx 80) (Dpx 206) (Dpx 30) 8.5
+$lblOutDirTitle = New-Label $cardExportCfg (T 'OutDirLbl') (Dpx 16) (Dpx 77) (Dpx 66) (Dpx 22) -FontSize 8.5 -Color $script:Theme.Muted
+$outDirBox = New-InputBox $cardExportCfg (Dpx 86) (Dpx 73) (Dpx 206) (Dpx 28) 8.5
 $outDirBox.Panel.CornerRadius = 7
 $txtOutputDir = $outDirBox.TextBox
 $txtOutputDir.Text = [string]$script:Settings.outputDir
 $script:UiToolTip.SetToolTip($txtOutputDir, $txtOutputDir.Text)
-$btnPickOutDir = New-Button $cardExportCfg (T 'ChangeBtn') (Dpx 298) (Dpx 80) (Dpx 60) (Dpx 30)
-$btnOpenOutDir = New-Button $cardExportCfg (T 'OpenBtn')   (Dpx 364) (Dpx 80) (Dpx 58) (Dpx 30)
+$btnPickOutDir = New-Button $cardExportCfg (T 'ChangeBtn') (Dpx 298) (Dpx 73) (Dpx 60) (Dpx 28)
+$btnOpenOutDir = New-Button $cardExportCfg (T 'OpenBtn')   (Dpx 364) (Dpx 73) (Dpx 58) (Dpx 28)
+
+$chkFastRecord = New-Object CSGO2CS2App.ModernCheckBox
+$chkFastRecord.Text = T 'ChkFastRecord'
+$chkFastRecord.Checked = [bool]$script:Settings.fastRecord; $chkFastRecord.Location = New-Object Drawing.Point((Dpx 16), (Dpx 108)); $chkFastRecord.Size = New-Object Drawing.Size((Dpx 406), (Dpx 22))
+$chkFastRecord.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8.75)
+$cardExportCfg.Controls.Add($chkFastRecord)
+[void]$script:ThemedCheckBoxes.Add($chkFastRecord)
 
 $chkOverwrite = New-Object CSGO2CS2App.ModernCheckBox
 $chkOverwrite.Text = T 'ChkOverwrite'
-$chkOverwrite.Checked = $true; $chkOverwrite.Location = New-Object Drawing.Point((Dpx 16), (Dpx 115)); $chkOverwrite.Size = New-Object Drawing.Size((Dpx 406), (Dpx 22))
+$chkOverwrite.Checked = $true; $chkOverwrite.Location = New-Object Drawing.Point((Dpx 16), (Dpx 131)); $chkOverwrite.Size = New-Object Drawing.Size((Dpx 406), (Dpx 22))
 $chkOverwrite.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8.75)
 $cardExportCfg.Controls.Add($chkOverwrite)
 [void]$script:ThemedCheckBoxes.Add($chkOverwrite)
 
 $chkFetchAvatars = New-Object CSGO2CS2App.ModernCheckBox
 $chkFetchAvatars.Text = T 'ChkFetchAvatars'
-$chkFetchAvatars.Checked = $false; $chkFetchAvatars.Location = New-Object Drawing.Point((Dpx 16), (Dpx 138)); $chkFetchAvatars.Size = New-Object Drawing.Size((Dpx 406), (Dpx 22))
+$chkFetchAvatars.Checked = $false; $chkFetchAvatars.Location = New-Object Drawing.Point((Dpx 16), (Dpx 154)); $chkFetchAvatars.Size = New-Object Drawing.Size((Dpx 406), (Dpx 22))
 $chkFetchAvatars.Font = New-Object Drawing.Font('Microsoft YaHei UI', 8.75)
 $cardExportCfg.Controls.Add($chkFetchAvatars)
 [void]$script:ThemedCheckBoxes.Add($chkFetchAvatars)
@@ -4724,6 +4738,7 @@ function Apply-UiLanguage {
     $lblOutDirTitle.Text = T 'OutDirLbl'
     $btnPickOutDir.Text = T 'ChangeBtn'
     $btnOpenOutDir.Text = T 'OpenBtn'
+    $chkFastRecord.Text = T 'ChkFastRecord'
     $chkOverwrite.Text = T 'ChkOverwrite'
     $chkFetchAvatars.Text = T 'ChkFetchAvatars'
 
@@ -4842,26 +4857,37 @@ function Add-SelectedRoundsToQueue {
             }
         }
         if ($dup) { continue }
+        $rObj = if ($script:Parsed -and $script:Parsed.PSObject.Properties['rounds']) { @($script:Parsed.rounds | Where-Object { $null -ne $_ -and [int]$_.roundNumber -eq $rn } | Select-Object -First 1) } else { @() }
+        $rFreeze = if ($rObj.Count -gt 0 -and $rObj[0].PSObject.Properties['freezeEndTick'] -and $rObj[0].freezeEndTick) { [int]$rObj[0].freezeEndTick } else { 0 }
+        $rEnd = if ($rObj.Count -gt 0 -and $rObj[0].PSObject.Properties['endTick'] -and $rObj[0].endTick) { [int]$rObj[0].endTick } else { 0 }
+        $rScoreCt = if ($rObj.Count -gt 0 -and $rObj[0].PSObject.Properties['scoreCt']) { [int]$rObj[0].scoreCt } else { 0 }
+        $rScoreT  = if ($rObj.Count -gt 0 -and $rObj[0].PSObject.Properties['scoreT'])  { [int]$rObj[0].scoreT }  else { 0 }
+        $rTickRate = if ($script:Parsed -and $script:Parsed.PSObject.Properties['tickRate'] -and [double]$script:Parsed.tickRate -gt 0) { [double]$script:Parsed.tickRate } else { 0 }
         [void]$script:ExportQueue.Add([pscustomobject]@{
-            demoPath       = $sourceDemoPath
-            demoName       = $demoName
-            round          = $rn
-            playerName     = $pName
-            killCount      = $kc
-            targetMap      = $effMap
-            sourceMap      = $srcMap
-            netProto       = $netProto
-            eraKey         = [string]$eraInfo.eraKey
-            smokeMode      = $smokeMode
-            clipStartTick  = $cStart
-            clipEndTick    = $cEnd
-            isClipped      = $isClip
-            outputDir      = $outDir
-            outputDemoPath = $paths.outputDemoPath
-            dtrPath        = $paths.dtrPath
-            directorPath   = $paths.directorPath
-            fetchAvatars   = [bool]$chkFetchAvatars.Checked
-            status         = 'pending'
+            demoPath           = $sourceDemoPath
+            demoName           = $demoName
+            round              = $rn
+            playerName         = $pName
+            killCount          = $kc
+            targetMap          = $effMap
+            sourceMap          = $srcMap
+            netProto           = $netProto
+            eraKey             = [string]$eraInfo.eraKey
+            smokeMode          = $smokeMode
+            clipStartTick      = $cStart
+            clipEndTick        = $cEnd
+            isClipped          = $isClip
+            roundFreezeEndTick = $rFreeze
+            roundEndTick       = $rEnd
+            srcTickRate        = $rTickRate
+            scoreCt            = $rScoreCt
+            scoreT             = $rScoreT
+            outputDir          = $outDir
+            outputDemoPath     = $paths.outputDemoPath
+            dtrPath            = $paths.dtrPath
+            directorPath       = $paths.directorPath
+            fetchAvatars       = [bool]$chkFetchAvatars.Checked
+            status             = 'pending'
         })
         $added++
     }
@@ -4876,7 +4902,7 @@ function Set-ConvertUiBusy([bool]$Busy) {
     $btnToolbox.Enabled = -not $Busy; $btnLang.Enabled = -not $Busy
     $cmbTargetMap.Enabled = -not $Busy; $txtTargetMap.Enabled = -not $Busy; $cmbSmokeMode.Enabled = -not $Busy
     $cmbPlayer.Enabled = -not $Busy; $btnPickHl.Enabled = -not $Busy; $btnPickAll.Enabled = -not $Busy; $btnPickNone.Enabled = -not $Busy
-    $roundList.Enabled = -not $Busy; $chkClipOnly.Enabled = -not $Busy
+    $roundList.Enabled = -not $Busy; $chkClipOnly.Enabled = -not $Busy; $chkFastRecord.Enabled = -not $Busy
     $btnTabRounds.Enabled = -not $Busy; $btnTabQueue.Enabled = -not $Busy
     $btnQRemove.Enabled = -not $Busy; $btnQClear.Enabled = -not $Busy
     Update-ClipInputsEnabled
@@ -4969,26 +4995,37 @@ function Invoke-ConvertAndExport {
             $cEnd   = if ($null -ne $clipInfo) { [int]$clipInfo.clipEndTick } else { 0 }
             $isClip = ($cStart -gt 0 -or $cEnd -gt 0)
             $paths = Get-OutputPaths $sourceDemoPath $rn $outDir $effMap $pName $kc $isClip
+            $rObj = if ($script:Parsed -and $script:Parsed.PSObject.Properties['rounds']) { @($script:Parsed.rounds | Where-Object { $null -ne $_ -and [int]$_.roundNumber -eq $rn } | Select-Object -First 1) } else { @() }
+            $rFreeze = if ($rObj.Count -gt 0 -and $rObj[0].PSObject.Properties['freezeEndTick'] -and $rObj[0].freezeEndTick) { [int]$rObj[0].freezeEndTick } else { 0 }
+            $rEnd = if ($rObj.Count -gt 0 -and $rObj[0].PSObject.Properties['endTick'] -and $rObj[0].endTick) { [int]$rObj[0].endTick } else { 0 }
+            $rScoreCt = if ($rObj.Count -gt 0 -and $rObj[0].PSObject.Properties['scoreCt']) { [int]$rObj[0].scoreCt } else { 0 }
+            $rScoreT  = if ($rObj.Count -gt 0 -and $rObj[0].PSObject.Properties['scoreT'])  { [int]$rObj[0].scoreT }  else { 0 }
+            $rTickRate = if ($script:Parsed -and $script:Parsed.PSObject.Properties['tickRate'] -and [double]$script:Parsed.tickRate -gt 0) { [double]$script:Parsed.tickRate } else { 0 }
             [void]$jobsToRun.Add([pscustomobject]@{
-                demoPath       = $sourceDemoPath
-                demoName       = $demoName
-                round          = $rn
-                playerName     = $pName
-                killCount      = $kc
-                targetMap      = $effMap
-                sourceMap      = $srcMap
-                netProto       = $netProto
-                eraKey         = [string]$eraInfo.eraKey
-                smokeMode      = $smokeMode
-                clipStartTick  = $cStart
-                clipEndTick    = $cEnd
-                isClipped      = $isClip
-                outputDir      = $outDir
-                outputDemoPath = $paths.outputDemoPath
-                dtrPath        = $paths.dtrPath
-                directorPath   = $paths.directorPath
-                fetchAvatars   = [bool]$chkFetchAvatars.Checked
-                status         = 'pending'
+                demoPath           = $sourceDemoPath
+                demoName           = $demoName
+                round              = $rn
+                playerName         = $pName
+                killCount          = $kc
+                targetMap          = $effMap
+                sourceMap          = $srcMap
+                netProto           = $netProto
+                eraKey             = [string]$eraInfo.eraKey
+                smokeMode          = $smokeMode
+                clipStartTick      = $cStart
+                clipEndTick        = $cEnd
+                isClipped          = $isClip
+                roundFreezeEndTick = $rFreeze
+                roundEndTick       = $rEnd
+                srcTickRate        = $rTickRate
+                scoreCt            = $rScoreCt
+                scoreT             = $rScoreT
+                outputDir          = $outDir
+                outputDemoPath     = $paths.outputDemoPath
+                dtrPath            = $paths.dtrPath
+                directorPath       = $paths.directorPath
+                fetchAvatars       = [bool]$chkFetchAvatars.Checked
+                status             = 'pending'
             })
         }
         if ($jobsToRun.Count -eq 0) {
@@ -5067,10 +5104,26 @@ function Invoke-ConvertAndExport {
             if ($j.clipStartTick -gt 0) { $exArgs += @('--clip-start-tick', "$($j.clipStartTick)") }
             if ($j.clipEndTick -gt 0)   { $exArgs += @('--clip-end-tick', "$($j.clipEndTick)") }
             if ($j.fetchAvatars)        { $exArgs += '--fetch-steam-avatars' }
+            if ($j.PSObject.Properties['roundFreezeEndTick'] -and [int]$j.roundFreezeEndTick -gt 0 -and
+                $j.PSObject.Properties['roundEndTick'] -and [int]$j.roundEndTick -ge [int]$j.roundFreezeEndTick) {
+                $exArgs += @('--round-freeze-end-tick', "$($j.roundFreezeEndTick)", '--round-end-tick', "$($j.roundEndTick)")
+                if ($j.PSObject.Properties['srcTickRate'] -and [double]$j.srcTickRate -gt 0) {
+                    $exArgs += @('--src-tick-rate', ([double]$j.srcTickRate).ToString('0.###', [Globalization.CultureInfo]::InvariantCulture))
+                }
+                if (-not [string]::IsNullOrWhiteSpace([string]$j.sourceMap)) {
+                    $exArgs += @('--source-map', [string]$j.sourceMap)
+                }
+                if ($j.PSObject.Properties['scoreCt']) { $exArgs += @('--score-ct', "$([int]$j.scoreCt)") }
+                if ($j.PSObject.Properties['scoreT'])  { $exArgs += @('--score-t', "$([int]$j.scoreT)") }
+            }
             [void](Invoke-Node $exArgs 240 { param($ln, $isErr) if ($ln -match '^\[|error|warn') { Add-Log "[Export R$($j.round)] $ln" } })
             [void]$phase2Jobs.Add($j)
         }
         if ($script:RightTab -eq 'queue') { Refresh-QueueGrid }
+
+        $useFastRec = [bool]$chkFastRecord.Checked
+        $recTsStr = if ($useFastRec) { '4' } else { '1' }
+        $probeTsStr = if ($useFastRec) { '8' } else { '1' }
 
         # Phase 2: Group by targetMap to reuse CS2 Dedicated across queued demos
         $mapGroups = @($phase2Jobs.ToArray() | Group-Object targetMap)
@@ -5084,15 +5137,15 @@ function Invoke-ConvertAndExport {
             if ($grpItems.Count -eq 1) {
                 $job = $grpItems[0]
                 $lblProgress.Text = T 'Phase2Prog' @($job.demoName, $job.round, $grpMap)
-                Add-Log "Phase 2/2: Recording R$($job.round) ($grpMap) -> $($job.outputDemoPath)"
+                Add-Log "Phase 2/2: Recording R$($job.round) ($grpMap, ${recTsStr}x) -> $($job.outputDemoPath)"
                 $recRes = Invoke-Cs2ReplayEnvAction 'record-demo' @{
                     DtrPath = $job.dtrPath; DirectorPath = $job.directorPath; OutputDemo = $job.outputDemoPath
-                    Round = $job.round; Map = $grpMap
+                    Round = $job.round; Map = $grpMap; RecordTimescale = $recTsStr; ProbeTimescale = $probeTsStr
                 } 360 {
                     param($ln, $isErr)
                     if ($ln -match '^\[CSD|\[DTR|GROUND_BAKE|RECORDED_CS2_DEMO=|gameinfo\.gi:|Starting CS2|Error|Exception') { Add-Log "[CS2 R$($job.round)] $ln" }
                     if ($ln -match '^\[CSD PROBE') { Set-ProgressBar ([Math]::Min(96, $basePct + 12)); $lblProgress.Text = if ($script:Lang -eq 'en') { "Phase 2/2: Probing CS2 ground-Z ($grpMap)…" } else { "第 2/2 阶段：采样 CS2 地面高度 ($grpMap)…" } }
-                    elseif ($ln -match '^\[CSD START\]') { Set-ProgressBar ([Math]::Min(96, $basePct + 24)); $lblProgress.Text = if ($script:Lang -eq 'en') { "Phase 2/2: Recording R$($job.round)…" } else { "第 2/2 阶段：正在录制 R$($job.round)…" } }
+                    elseif ($ln -match '^\[CSD START\]') { Set-ProgressBar ([Math]::Min(96, $basePct + 24)); $lblProgress.Text = if ($script:Lang -eq 'en') { "Phase 2/2: Recording R$($job.round) (${recTsStr}x)…" } else { "第 2/2 阶段：正在录制 R$($job.round) (${recTsStr}x)…" } }
                 }
                 if ($recRes.exitCode -ne 0 -or -not (Test-Path -LiteralPath $job.outputDemoPath -PathType Leaf)) {
                     $job.status = 'failed'
@@ -5106,8 +5159,8 @@ function Invoke-ConvertAndExport {
                 $specObjs = @($grpItems | ForEach-Object { @{ round = $_.round; dtrPath = $_.dtrPath; directorPath = $_.directorPath; outputDemo = $_.outputDemoPath } })
                 [IO.File]::WriteAllText($batchSpecPath, ($specObjs | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
                 $lblProgress.Text = T 'Phase2Batch' @($grpItems.Count, $grpMap)
-                Add-Log "Phase 2/2: CS2 Dedicated batch ($($grpItems.Count) items, map=$grpMap)…"
-                $recRes = Invoke-Cs2ReplayEnvAction 'record-batch' @{ BatchSpecPath = $batchSpecPath; Map = $grpMap } (180 + 180 * $grpItems.Count) {
+                Add-Log "Phase 2/2: CS2 Dedicated batch ($($grpItems.Count) items, map=$grpMap, ${recTsStr}x)…"
+                $recRes = Invoke-Cs2ReplayEnvAction 'record-batch' @{ BatchSpecPath = $batchSpecPath; Map = $grpMap; RecordTimescale = $recTsStr; ProbeTimescale = $probeTsStr } (180 + 180 * $grpItems.Count) {
                     param($ln, $isErr)
                     if ($ln -match '^\[CSD|\[DTR|GROUND_BAKE|Batch \(|RECORDED_CS2_DEMO=|gameinfo\.gi:|Error|Exception') { Add-Log "[CS2 Batch] $ln" }
                     if ($ln -match '^Batch \((\d+)/(\d+)\): recording round (\d+)') {
@@ -5292,6 +5345,7 @@ $btnPickHl.Add_Click({
 $btnPickAll.Add_Click({ for ($i = 0; $i -lt $roundList.Items.Count; $i++) { $roundList.SetItemChecked($i, $true) }; Update-ConvertButtonLabel })
 $btnPickNone.Add_Click({ for ($i = 0; $i -lt $roundList.Items.Count; $i++) { $roundList.SetItemChecked($i, $false) }; Update-ConvertButtonLabel })
 
+$chkFastRecord.Add_CheckedChanged({ Save-AppSettings })
 $chkClipOnly.Add_CheckedChanged({ Update-ClipInputsEnabled; Save-AppSettings })
 $numClipPre.Add_ValueChanged({ Save-AppSettings })
 $numClipPost.Add_ValueChanged({ Save-AppSettings })

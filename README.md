@@ -11,8 +11,12 @@
 
 ---
 
-## 核心功能（v1.1.6）
+## 核心功能（v1.1.7）
 
+- **全链路无损提速（~3x 提速，`v1.1.7`）**：
+  - **JS 单遍跳过 + 早停导出（字节级 100% 无损）**：`parse-csgo-demo.js` 补充输出每回合初始比分并由 GUI 自动透传给 `export-csgo-to-dtr.js`，直接跳过 Pass 1 全量扫描；Pass 2 在采样完目标回合窗口后立即调用 `demo.cancel()` 提前结束，不再解码后续回合（`.dtr` / `.ktrack` / `.director.json` 与原双遍结果 SHA-256 逐字节一致，前中期回合提速 2–3 倍）。
+  - **CS2 服务端 8x 地面探测 + 4x 极速 CSTV 录制**：首次未缓存地面探测以 `host_timescale 8` 执行（~14s → ~1.5s，测完即恢复 `1x`），CSTV 录制默认以实测无损安全倍率 `host_timescale 4` 执行（100s 回合 ~115s → ~33s，0 丢帧、位置最大偏差 `< 0.01u`、武器/击杀/烟雾完全对齐）。
+  - **20ms 原位等长 Snappy ConVar 无损清洗（`--clean-cs2-demo`）**：录制结束后自动解包 `DEM_SignonPacket` 中的 `CNETMsg_SetConVar` 移除 `host_timescale` 与 `sv_cheats` 并原位等长 Snappy 重写（`deltaBytes = 0`，不破坏任何头部/段落偏移），确保导出的 `.dem` 在 CS2 客户端严格以原生 `1.0x` 流速播放；主界面同步提供默认勾选的 **「极速无损录制 4x」** 选项（取消勾选可随时回退 `1x` 原速兼容模式）。
 - **通用武器物理/换皮还原与防死亡转身（`v1.1.6`）**：
   - **通用同武器 / 跨武器换枪皮肤切换**：构建完整武器皮肤时间线（`weaponCosmeticTimeline`），在 `OnGiveNamedItemPre`/`Post` 中通过原生 `CEconItemView` 实时覆写皮肤、磨损、模板、贴纸与改名牌，并支持后台持刀状态下换同款枪自动同步（`ProcessHolsteredCosmeticSwaps`）。
   - **通用地面武器落点对齐（`groundWeaponAligns`）**：采集 CS:GO 掉落与死后掉落武器稳定静止落点并自动跳过回合末未落地的空中武器，结合 CS2 烘焙地面高程精准归位，避免拾取前武器因 CS2 物理弹跳偏离原位。
@@ -44,7 +48,7 @@
 ## 快速开始
 
 ### 方式一：直接下载 Release（推荐，免 `npm install`）
-1. 前往 [Releases](https://github.com/Lov1nglife/csgo2cs2-demo-converter/releases) 下载最新版 `CSGO2CS2-Demo-Converter-v1.1.6-win64.zip` 并解压。
+1. 前往 [Releases](https://github.com/Lov1nglife/csgo2cs2-demo-converter/releases) 下载最新版 `CSGO2CS2-Demo-Converter-v1.1.7-win64.zip` 并解压。
 2. 确保本机已安装 [Node.js LTS](https://nodejs.org/) 与 **Counter-Strike 2**。
 3. 双击运行 **`CSGO2CS2.exe`** 或 **`Start.bat`**（也可以直接把 `.dem` 文件拖到 `CSGO2CS2.exe` / `Start.bat` 图标上快速载入）。
 
@@ -84,9 +88,14 @@ npm run build:js       # 生成 dist/*.bundle.js
 
 ## English Summary
 
-**CSGO2CS2 (v1.1.6)** is a standalone Windows GUI + CLI pipeline to convert **CS:GO (Source 1)** demo rounds and highlight clips into playable **CS2 (Source 2)** `.dem` files.
+**CSGO2CS2 (v1.1.7)** is a standalone Windows GUI + CLI pipeline to convert **CS:GO (Source 1)** demo rounds and highlight clips into playable **CS2 (Source 2)** `.dem` files.
 
 - **Important when watching converted demos in CS2**: Always run **`cl_demo_predict 0`** in the CS2 console before `playdemo` to disable client-side TrueView prediction (converted CSTV bot-replay demos do not carry client `UserCmd` streams; leaving `cl_demo_predict 1` enabled causes flickering and broken first-person view/animations). Or simply click **"Play in CS2 Now"** after export.
+- **What's New in v1.1.7**:
+  - **Lossless ~3x Pipeline Speedup**:
+    - **Single-Pass + Early-Cancel JS Export (Byte-Identical)**: `parse-csgo-demo.js` outputs per-round initial scores and the GUI forwards pre-parsed round bounds (`--round-freeze-end-tick` / `--round-end-tick` / `--src-tick-rate` / `--score-ct` / `--score-t`) to skip Pass 1 completely, while Pass 2 invokes `demo.cancel()` right after `windowEnd` (SHA-256 byte-identical `.dtr` / `.ktrack` / `.director.json`).
+    - **8x Ground Probe & 4x Lossless CSTV Recording**: Uncached CS2 ground-Z probing runs at `host_timescale 8` (~14s -> ~1.5s, reset to `1x` immediately afterward), and CSTV recording defaults to verified lossless `host_timescale 4` (~115s -> ~33s for a 100s round, zero dropped snapshots, `<0.01u` max position delta, identical weapons/kills/smokes).
+    - **20ms In-Place Snappy ConVar Scrubbing (`--clean-cs2-demo`)**: Automatically strips replicated `host_timescale` and `sv_cheats` from `DEM_SignonPacket` `CNETMsg_SetConVar` in place (`deltaBytes = 0`, verified Snappy round-trip) so converted demos play at native `1.0x` speed in the CS2 client. Includes a persisted **"Fast lossless recording 4x"** toggle in the GUI (uncheck for `1x` fallback).
 - **What's New in v1.1.6**:
   - **Universal Weapon Swap Cosmetic Timeline (`weaponCosmeticTimeline`)**: Captures per-weapon skin/sticker/nametag phase transitions (including same-weapon swaps like one AK-47 skin to another) and applies native `CEconItemView` overrides via `OnGiveNamedItemPre`/`Post`, plus `ProcessHolsteredCosmeticSwaps` when picking up holstered weapons.
   - **Universal Ground Weapon Rest Alignment (`groundWeaponAligns`)**: Captures settled CS:GO dropped weapon resting positions (skipping unsettled mid-air round-end throws) and aligns unowned CS2 ground weapons using baked CS2 floor Z so dropped rifles/AWPs remain accurately placed for pickups.

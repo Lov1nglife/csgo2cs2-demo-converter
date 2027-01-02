@@ -1782,6 +1782,13 @@ function parseCliArgs(argv) {
     tailSeconds: 2.0,
     clipStartTick: 0,
     clipEndTick: 0,
+    roundFreezeEndTick: 0,
+    roundEndTick: 0,
+    srcTickRate: 0,
+    sourceMap: "",
+    scoreCt: 0,
+    scoreT: 0,
+    cleanCs2Demo: "",
     verify: false,
     verifyOnly: ""
   };
@@ -1789,6 +1796,7 @@ function parseCliArgs(argv) {
     const k = argv[i];
     if (k === "--verify") args.verify = true;
     else if (k === "--verify-only") args.verifyOnly = argv[++i] || "";
+    else if (k === "--clean-cs2-demo") args.cleanCs2Demo = argv[++i] || "";
     else if (k === "--demo") args.demo = argv[++i] || "";
     else if (k === "--round") args.round = parseInt(argv[++i], 10) || 0;
     else if (k === "--out") args.out = argv[++i] || "";
@@ -1829,6 +1837,12 @@ function parseCliArgs(argv) {
     else if (k === "--tail-seconds") args.tailSeconds = clampFinite(Number(argv[++i]), 2.0);
     else if (k === "--clip-start-tick") args.clipStartTick = Math.max(0, parseInt(argv[++i], 10) || 0);
     else if (k === "--clip-end-tick") args.clipEndTick = Math.max(0, parseInt(argv[++i], 10) || 0);
+    else if (k === "--round-freeze-end-tick") args.roundFreezeEndTick = Math.max(0, parseInt(argv[++i], 10) || 0);
+    else if (k === "--round-end-tick") args.roundEndTick = Math.max(0, parseInt(argv[++i], 10) || 0);
+    else if (k === "--src-tick-rate") args.srcTickRate = Math.max(0, Number(argv[++i]) || 0);
+    else if (k === "--source-map") args.sourceMap = (argv[++i] || "").trim();
+    else if (k === "--score-ct") args.scoreCt = Math.max(0, parseInt(argv[++i], 10) || 0);
+    else if (k === "--score-t") args.scoreT = Math.max(0, parseInt(argv[++i], 10) || 0);
     else throw new Error(`Unknown argument: ${k}`);
   }
   args.matchCsgoSmokeDuration = args.smokeMode !== "cs2native";
@@ -1975,7 +1989,7 @@ function locateRoundWindow(roundsData, targetRound) {
   };
 }
 
-async function parseDemoPass(demoBytes, filterFn, utilityFilterFn = null) {
+async function parseDemoPass(demoBytes, filterFn, utilityFilterFn = null, stopAfterTick = 0) {
   const { DemoFile } = require("demofile");
   const uFilter = utilityFilterFn || filterFn;
   const demo = new DemoFile();
@@ -2720,9 +2734,26 @@ async function parseDemoPass(demoBytes, filterFn, utilityFilterFn = null) {
     });
   }
 
+  let earlyCancelledAtTick = 0;
   await new Promise((resolve, reject) => {
-    demo.once("end", e => (e && e.error ? reject(e.error) : resolve()));
-    demo.once("error", reject);
+    let settled = false;
+    const finish = err => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve();
+    };
+    if (stopAfterTick > 0) {
+      demo.on("tickend", () => {
+        if (!settled && demo.currentTick > stopAfterTick) {
+          earlyCancelledAtTick = demo.currentTick;
+          demo.cancel();
+          finish(null);
+        }
+      });
+    }
+    demo.once("end", e => finish(e && e.error ? e.error : null));
+    demo.once("error", finish);
     demo.parse(demoBytes);
   });
 
@@ -2733,6 +2764,7 @@ async function parseDemoPass(demoBytes, filterFn, utilityFilterFn = null) {
   return {
     header: demo.header,
     tickRate: demo.tickRate || 128,
+    earlyCancelledAtTick,
     matchAnnouncements,
     roundStarts,
     roundFreezeEnds,
@@ -4546,11 +4578,394 @@ function rebakeDtrFromQueriesAndCache(args) {
   }));
 }
 
+function pbdemsReadVarint(buf, pos) {
+  let val = 0;
+  let shift = 0;
+  while (pos < buf.length) {
+    const b = buf[pos++];
+    val |= (b & 0x7f) << shift;
+    if ((b & 0x80) === 0) return { val: val >>> 0, pos };
+    shift += 7;
+  }
+  return { val: 0, pos };
+}
+
+function pbdemsWriteVarint(v) {
+  let n = v >>> 0;
+  const out = [];
+  while (n >= 0x80) {
+    out.push((n & 0x7f) | 0x80);
+    n >>>= 7;
+  }
+  out.push(n);
+  return Buffer.from(out);
+}
+
+function snappyUncompressBlock(src) {
+  let { val: outLen, pos } = pbdemsReadVarint(src, 0);
+  const out = Buffer.allocUnsafe(outLen);
+  let op = 0;
+  while (pos < src.length && op < outLen) {
+    const tag = src[pos++];
+    const type = tag & 3;
+    if (type === 0) {
+      let len = (tag >>> 2) + 1;
+      if (len > 60) {
+        const extra = len - 60;
+        len = 0;
+        for (let i = 0; i < extra; i++) len |= src[pos++] << (8 * i);
+        len += 1;
+      }
+      src.copy(out, op, pos, pos + len);
+      pos += len;
+      op += len;
+    } else {
+      let len;
+      let off;
+      if (type === 1) {
+        len = ((tag >>> 2) & 7) + 4;
+        off = ((tag & 0xe0) << 3) | src[pos++];
+      } else if (type === 2) {
+        len = (tag >>> 2) + 1;
+        off = src[pos] | (src[pos + 1] << 8);
+        pos += 2;
+      } else {
+        len = (tag >>> 2) + 1;
+        off = (src[pos] | (src[pos + 1] << 8) | (src[pos + 2] << 16) | (src[pos + 3] << 24)) >>> 0;
+        pos += 4;
+      }
+      for (let i = 0; i < len; i++) {
+        out[op] = out[op - off];
+        op++;
+      }
+    }
+  }
+  return out.subarray(0, op);
+}
+
+function snappyCompressBlock(src, targetLen = 0) {
+  const hdr = pbdemsWriteVarint(src.length);
+  const tokens = [];
+  const table = new Map();
+  let ip = 0;
+  let litStart = 0;
+  while (ip + 4 <= src.length) {
+    const key = src.readUInt32LE(ip);
+    const prev = table.get(key);
+    table.set(key, ip);
+    if (prev !== undefined && ip - prev > 0 && ip - prev < 65535 && src.readUInt32LE(prev) === key) {
+      let matchLen = 4;
+      while (ip + matchLen < src.length && matchLen < 64 && src[prev + matchLen] === src[ip + matchLen]) {
+        matchLen++;
+      }
+      if (ip > litStart) tokens.push({ t: "lit", s: litStart, l: ip - litStart });
+      tokens.push({ t: "copy", off: ip - prev, l: matchLen });
+      ip += matchLen;
+      litStart = ip;
+    } else {
+      ip++;
+    }
+  }
+  if (litStart < src.length) tokens.push({ t: "lit", s: litStart, l: src.length - litStart });
+
+  const emitRaw = (padBudget) => {
+    const out = [...hdr];
+    let added = 0;
+    for (const tk of tokens) {
+      if (tk.t === "copy") {
+        let l = tk.l;
+        const off = tk.off;
+        while (l > 0) {
+          const c = Math.min(l, 64);
+          if (c >= 4 && c <= 11 && off < 2048) {
+            out.push(1 | ((c - 4) << 2) | ((off >>> 8) << 5), off & 0xff);
+          } else {
+            out.push(2 | ((c - 1) << 2), off & 0xff, (off >>> 8) & 0xff);
+          }
+          l -= c;
+        }
+      } else {
+        let s = tk.s;
+        let l = tk.l;
+        while (padBudget > 0 && l > 1 && added < padBudget) {
+          const beforeHdr = l <= 60 ? 1 : (l <= 256 ? 2 : 3);
+          const afterHdr = (l - 1) <= 60 ? 1 : ((l - 1) <= 256 ? 2 : 3);
+          const gain = 1 + afterHdr - beforeHdr;
+          if (added + gain <= padBudget) {
+            out.push(0x00, src[s]);
+            s++;
+            l--;
+            added += gain;
+          } else {
+            break;
+          }
+        }
+        while (l > 0) {
+          const chunk = Math.min(l, 65536);
+          const n = chunk - 1;
+          if (n < 60) out.push(n << 2);
+          else if (n < 256) out.push(60 << 2, n);
+          else out.push(61 << 2, n & 0xff, (n >>> 8) & 0xff);
+          for (let i = 0; i < chunk; i++) out.push(src[s + i]);
+          s += chunk;
+          l -= chunk;
+        }
+      }
+    }
+    return Buffer.from(out);
+  };
+
+  const base = emitRaw(0);
+  if (targetLen > 0 && base.length < targetLen) {
+    return emitRaw(targetLen - base.length);
+  }
+  return base;
+}
+
+function pbdemsParseProtoFields(buf) {
+  const fields = [];
+  let pos = 0;
+  while (pos < buf.length) {
+    const start = pos;
+    const t = pbdemsReadVarint(buf, pos);
+    pos = t.pos;
+    const field = t.val >>> 3;
+    const wire = t.val & 7;
+    if (wire === 0) {
+      const v = pbdemsReadVarint(buf, pos);
+      pos = v.pos;
+      fields.push({ field, wire, val: v.val, raw: buf.subarray(start, pos) });
+    } else if (wire === 2) {
+      const l = pbdemsReadVarint(buf, pos);
+      pos = l.pos;
+      const data = buf.subarray(pos, pos + l.val);
+      pos += l.val;
+      fields.push({ field, wire, data, raw: buf.subarray(start, pos) });
+    } else if (wire === 5) {
+      const data = buf.subarray(pos, pos + 4);
+      pos += 4;
+      fields.push({ field, wire, data, raw: buf.subarray(start, pos) });
+    } else if (wire === 1) {
+      const data = buf.subarray(pos, pos + 8);
+      pos += 8;
+      fields.push({ field, wire, data, raw: buf.subarray(start, pos) });
+    } else {
+      throw new Error(`Unsupported protobuf wire type ${wire}`);
+    }
+  }
+  return fields;
+}
+
+function pbdemsFilterSetConVar(msgBuf, dropNames) {
+  const outer = pbdemsParseProtoFields(msgBuf);
+  const outParts = [];
+  const dropped = [];
+  for (const f of outer) {
+    if (f.field === 1 && f.wire === 2) {
+      const kept = [];
+      for (const cf of pbdemsParseProtoFields(f.data)) {
+        if (cf.field === 1 && cf.wire === 2) {
+          let name = "";
+          let value = "";
+          for (const kv of pbdemsParseProtoFields(cf.data)) {
+            if (kv.field === 1 && kv.wire === 2) name = kv.data.toString("utf8");
+            if (kv.field === 2 && kv.wire === 2) value = kv.data.toString("utf8");
+          }
+          if (dropNames.has(name)) {
+            dropped.push({ name, value });
+            continue;
+          }
+        }
+        kept.push(cf.raw);
+      }
+      const inner = Buffer.concat(kept);
+      outParts.push(Buffer.concat([Buffer.from([0x0a]), pbdemsWriteVarint(inner.length), inner]));
+    } else {
+      outParts.push(f.raw);
+    }
+  }
+  return { buf: Buffer.concat(outParts), dropped };
+}
+
+function cleanCs2DemoReplicatedConVars(demPath) {
+  const t0 = Date.now();
+  const buf = fs.readFileSync(demPath);
+  if (buf.length < 16 || buf.subarray(0, 8).toString("ascii") !== "PBDEMS2\0") {
+    throw new Error(`Not a valid CS2 PBDEMS2 demo: ${demPath}`);
+  }
+  const fileInfoOff = buf.readUInt32LE(8);
+  const extraOff = buf.readUInt32LE(12);
+  const dropNames = new Set(["host_timescale", "sv_cheats"]);
+  const chunks = [Buffer.from(buf.subarray(0, 16))];
+  let pos = 16;
+  let totalDelta = 0;
+  let newFileInfoOff = fileInfoOff;
+  let newExtraOff = extraOff;
+  const dropped = [];
+  let frame = 0;
+
+  while (pos < buf.length) {
+    const frameStart = pos;
+    const r1 = pbdemsReadVarint(buf, pos); pos = r1.pos;
+    const isComp = (r1.val & 64) !== 0;
+    const cmd = r1.val & ~64;
+    const r2 = pbdemsReadVarint(buf, pos); const tick = r2.val; pos = r2.pos;
+    const r3 = pbdemsReadVarint(buf, pos); const size = r3.val; pos = r3.pos;
+    if (pos + size > buf.length) {
+      chunks.push(buf.subarray(frameStart));
+      break;
+    }
+    const payloadRaw = buf.subarray(pos, pos + size);
+    pos += size;
+    frame++;
+
+    if (frameStart === fileInfoOff) newFileInfoOff = frameStart + totalDelta;
+    if (extraOff > 0 && frameStart === extraOff) newExtraOff = frameStart + totalDelta;
+
+    if (cmd === 8) {
+      const payload = isComp ? snappyUncompressBlock(payloadRaw) : payloadRaw;
+      const fields = pbdemsParseProtoFields(payload);
+      let modified = false;
+      const newFields = [];
+      for (const f of fields) {
+        if (f.field === 3 && f.wire === 2) {
+          const data = f.data;
+          let bitPos = 0;
+          const totalBits = data.length * 8;
+          const readBits = n => {
+            let v = 0;
+            for (let i = 0; i < n; i++) {
+              v |= ((data[bitPos >>> 3] >>> (bitPos & 7)) & 1) << i;
+              bitPos++;
+            }
+            return v >>> 0;
+          };
+          const readUBitVar = () => {
+            const ret = readBits(6);
+            switch (ret & 0x30) {
+              case 0x10: return (ret & 0x0f) | (readBits(4) << 4);
+              case 0x20: return (ret & 0x0f) | (readBits(8) << 4);
+              case 0x30: return (ret & 0x0f) | (readBits(28) << 4);
+              default: return ret;
+            }
+          };
+          const readVarInt32 = () => {
+            let res = 0;
+            let sh = 0;
+            while (sh < 35) {
+              const b = readBits(8);
+              res |= (b & 0x7f) << sh;
+              if ((b & 0x80) === 0) break;
+              sh += 7;
+            }
+            return res >>> 0;
+          };
+          const readBytes = n => {
+            const out = Buffer.allocUnsafe(n);
+            for (let i = 0; i < n; i++) out[i] = readBits(8);
+            return out;
+          };
+          const outBytes = [];
+          let cur = 0;
+          let bits = 0;
+          const writeBits = (val, n) => {
+            for (let i = 0; i < n; i++) {
+              cur |= ((val >>> i) & 1) << bits;
+              bits++;
+              if (bits === 8) { outBytes.push(cur); cur = 0; bits = 0; }
+            }
+          };
+          const writeUBitVar = val => {
+            const v = val >>> 0;
+            if (v < 16) writeBits(v, 6);
+            else if (v < 256) { writeBits((v & 0x0f) | 0x10, 6); writeBits(v >>> 4, 4); }
+            else if (v < 4096) { writeBits((v & 0x0f) | 0x20, 6); writeBits(v >>> 4, 8); }
+            else { writeBits((v & 0x0f) | 0x30, 6); writeBits(v >>> 4, 28); }
+          };
+          const writeVarInt32 = val => {
+            let v = val >>> 0;
+            while (v >= 0x80) { writeBits((v & 0x7f) | 0x80, 8); v >>>= 7; }
+            writeBits(v, 8);
+          };
+          while (totalBits - bitPos >= 8) {
+            const msgType = readUBitVar();
+            const msgSize = readVarInt32();
+            if (totalBits - bitPos < msgSize * 8) break;
+            let msgBytes = readBytes(msgSize);
+            if (msgType === 6) {
+              const res = pbdemsFilterSetConVar(msgBytes, dropNames);
+              if (res.dropped.length > 0) {
+                modified = true;
+                dropped.push(...res.dropped.map(d => ({ frame, ...d })));
+                msgBytes = res.buf;
+              }
+            }
+            writeUBitVar(msgType);
+            writeVarInt32(msgBytes.length);
+            for (let i = 0; i < msgBytes.length; i++) writeBits(msgBytes[i], 8);
+          }
+          if (bits > 0) outBytes.push(cur);
+          const newData = Buffer.from(outBytes);
+          newFields.push(Buffer.concat([Buffer.from([0x1a]), pbdemsWriteVarint(newData.length), newData]));
+        } else {
+          newFields.push(f.raw);
+        }
+      }
+      if (modified) {
+        const newPayload = Buffer.concat(newFields);
+        let outCmd = cmd;
+        let outPayload = newPayload;
+        if (isComp) {
+          const comp = snappyCompressBlock(newPayload, size);
+          const verify = snappyUncompressBlock(comp);
+          if (!verify.equals(newPayload)) {
+            throw new Error("Snappy round-trip verification failed while cleaning CS2 demo");
+          }
+          outCmd = cmd | 64;
+          outPayload = comp;
+        }
+        const rebuilt = Buffer.concat([
+          pbdemsWriteVarint(outCmd),
+          pbdemsWriteVarint(tick),
+          pbdemsWriteVarint(outPayload.length),
+          outPayload
+        ]);
+        totalDelta += (rebuilt.length - (pos - frameStart));
+        chunks.push(rebuilt);
+        continue;
+      }
+    }
+    chunks.push(buf.subarray(frameStart, pos));
+  }
+
+  if (dropped.length > 0) {
+    const outBuf = Buffer.concat(chunks);
+    outBuf.writeUInt32LE(newFileInfoOff >>> 0, 8);
+    if (extraOff > 0) outBuf.writeUInt32LE(newExtraOff >>> 0, 12);
+    const tmpOut = `${demPath}.clean.${process.pid}.tmp`;
+    fs.writeFileSync(tmpOut, outBuf);
+    fs.renameSync(tmpOut, demPath);
+  }
+  return {
+    ok: true,
+    cleaned: dropped.length > 0,
+    path: demPath,
+    dropped,
+    deltaBytes: totalDelta,
+    elapsedMs: Date.now() - t0
+  };
+}
+
 async function main() {
   const args = parseCliArgs(process.argv);
   if (args.verifyOnly) {
     const summary = verifyDtrContainerStrict(args.verifyOnly);
     console.log(JSON.stringify({ ok: true, verified: args.verifyOnly, ...summary }));
+    return;
+  }
+  if (args.cleanCs2Demo) {
+    const res = cleanCs2DemoReplicatedConVars(args.cleanCs2Demo);
+    console.log(JSON.stringify(res));
     return;
   }
   if (args.patchDtrMap) {
@@ -4585,10 +5000,33 @@ async function main() {
   const demoSha256 = sha256Hex(demoBytes);
   const sourceNetworkProtocol = demoBytes.length >= 16 ? demoBytes.readInt32LE(12) : 0;
 
-  // Pass 1: fast round boundary location without retaining per-tick snapshots
-  const boundaryInfo = await parseDemoPass(demoBytes, null);
-  const srcTickRate = boundaryInfo.tickRate || 128;
-  const win = locateRoundWindow(boundaryInfo, args.round);
+  // Pass 1: fast round boundary location (skipped when caller passes pre-parsed round bounds)
+  const hasPreparsedBounds = args.roundFreezeEndTick > 0 && args.roundEndTick >= args.roundFreezeEndTick;
+  let srcTickRate = 128;
+  let win;
+  let rawMapName = "de_dust2";
+  if (hasPreparsedBounds) {
+    const { parseHeader } = require("demofile");
+    const hdr = parseHeader(demoBytes);
+    const hdrRate = hdr && hdr.playbackTicks > 0 && hdr.playbackTime > 0
+      ? Math.round(hdr.playbackTicks / hdr.playbackTime)
+      : 128;
+    srcTickRate = args.srcTickRate > 0 ? args.srcTickRate : (hdrRate > 0 ? hdrRate : 128);
+    rawMapName = args.sourceMap || (hdr && hdr.mapName) || "de_dust2";
+    win = {
+      roundNumber: args.round,
+      startTick: args.roundFreezeEndTick,
+      freezeEndTick: args.roundFreezeEndTick,
+      endTick: args.roundEndTick,
+      scoreCt: args.scoreCt,
+      scoreT: args.scoreT
+    };
+  } else {
+    const boundaryInfo = await parseDemoPass(demoBytes, null);
+    srcTickRate = boundaryInfo.tickRate || 128;
+    win = locateRoundWindow(boundaryInfo, args.round);
+    rawMapName = boundaryInfo.header.mapName || "de_dust2";
+  }
   const step = Math.max(1, Math.round(srcTickRate / 64));
   const tailTicks = Math.max(step, Math.round(args.tailSeconds * srcTickRate));
   const roundLiveStart = win.freezeEndTick;
@@ -4602,15 +5040,15 @@ async function main() {
     windowEnd = Math.max(windowStart + step * 32, Math.min(fullRoundEnd, args.clipEndTick));
   }
   const isClipped = windowStart > roundLiveStart || windowEnd < win.endTick;
-  const rawMapName = boundaryInfo.header.mapName || "de_dust2";
   const mapName = args.targetMap || rawMapName;
 
-  // Pass 2: collect dense per-tick state & events inside [windowStart, windowEnd]
+  // Pass 2: collect dense per-tick state & events inside [windowStart, windowEnd], stopping right after windowEnd
   const econIndex = loadEconIndex(args.econIndex, args.cs2Root);
   const pass2 = await parseDemoPass(
     demoBytes,
     t => t >= windowStart && t <= windowEnd,
-    isClipped ? (t => t >= roundLiveStart && t <= windowEnd) : null
+    isClipped ? (t => t >= roundLiveStart && t <= windowEnd) : null,
+    windowEnd + 2
   );
   const preBombPlanted = isClipped
     ? (pass2.eventsByTick.bombs || []).some(b => b.kind === "bomb_planted" && b.tick < windowStart)
@@ -5779,6 +6217,8 @@ async function main() {
     step,
     windowStart,
     windowEnd,
+    skippedPass1: hasPreparsedBounds,
+    earlyCancelledAtTick: pass2.earlyCancelledAtTick || 0,
     teamNameCt: director.teamNameCt,
     teamNameT: director.teamNameT,
     smokeDurationMode: director.smokeDurationMode,

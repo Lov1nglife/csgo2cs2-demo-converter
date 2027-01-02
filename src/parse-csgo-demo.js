@@ -691,7 +691,9 @@ async function main() {
       roundNumber: index + 1,
       startTick,
       freezeEndTick: freezeEnd ? freezeEnd.tick : startTick,
-      endTick: roundEnd ? roundEnd.tick : null
+      endTick: roundEnd ? roundEnd.tick : null,
+      scoreCt: Number((matchRoundStarts[index] && matchRoundStarts[index].ct) || 0),
+      scoreT: Number((matchRoundStarts[index] && matchRoundStarts[index].t) || 0)
     };
   });
   for (const player of players.values()) {

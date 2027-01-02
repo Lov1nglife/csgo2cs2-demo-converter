@@ -9,7 +9,10 @@
     [int]$Round = 21,
     [string]$Map = 'de_dust2',
     [switch]$NoGroundProbe,
-    [switch]$UseLatest
+    [switch]$UseLatest,
+    [double]$RecordTimescale = 4.0,
+    [double]$ProbeTimescale = 8.0,
+    [switch]$NoFastTimescale
 )
 
 $ErrorActionPreference = 'Stop'
@@ -681,12 +684,23 @@ function Invoke-RecordRoundOnNetCon {
         [System.Collections.Generic.List[string]]$TempDemoFiles
     )
 
+    $effRecTs = if ($NoFastTimescale) { 1.0 } else { [math]::Max(1.0, [math]::Min(6.0, [double]$RecordTimescale)) }
+    $effFreeze = if ($effRecTs -gt 1.0) { 5 } else { 4 }
+    $tsInv = $effRecTs.ToString('0.##', [Globalization.CultureInfo]::InvariantCulture)
+    $estWallSec = [math]::Max(10, [int][math]::Ceiling($DurationSec / $effRecTs))
+
     $dirFwd = $StagedDir.Replace('\', '/')
     $dtrFwd = $StagedDtr.Replace('\', '/')
     $loadOut = Send-NetConCommand $Stream "csd_load `"$dirFwd`"" 1500
     Write-Output $loadOut.Trim()
     if ($loadOut -notmatch '\[CSD OK\]') {
         throw "Director load failed for round ${RoundNum}: $loadOut"
+    }
+
+    if ($effRecTs -gt 1.0) {
+        [void](Send-NetConCommand $Stream "sv_cheats 1; host_timescale $tsInv; mp_freezetime $effFreeze" 600)
+    } else {
+        [void](Send-NetConCommand $Stream "host_timescale 1; sv_cheats 0; mp_freezetime $effFreeze" 600)
     }
 
     $demoBaseName = "${Prefix}_" + [guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -696,14 +710,14 @@ function Invoke-RecordRoundOnNetCon {
     $tvOut = Send-NetConCommand $Stream "demo_writefullupdate_rate 5; tv_record_immediate 1; tv_record `"$demoBaseName`"" 400
     Write-Output $tvOut.Trim()
 
-    $goOut = Send-NetConCommand $Stream "dtr_handoff off; dtr_preset 0x0F; dtr_go round `"$dtrFwd`" $RoundNum" 2000
+    $goOut = Send-NetConCommand $Stream "dtr_handoff off; dtr_preset 0x0F; dtr_go round `"$dtrFwd`" $RoundNum" 1500
 
     $st = @{
         dtrLoaded    = $false
         done         = $false
         doneLine     = ''
         needsRestart = $false
-        deadline     = (Get-Date).AddSeconds($DurationSec + 65)
+        deadline     = (Get-Date).AddSeconds($estWallSec + 75)
     }
 
     $inspectNetCon = {
@@ -718,7 +732,7 @@ function Invoke-RecordRoundOnNetCon {
                 if (-not $State['dtrLoaded']) {
                     $State['dtrLoaded'] = $true
                     $State['needsRestart'] = $false
-                    $State['deadline'] = (Get-Date).AddSeconds($DurationSec + 45)
+                    $State['deadline'] = (Get-Date).AddSeconds($estWallSec + 55)
                 }
             }
             if ($line -match 'still decoding on round_prestart|keeping it armed for the next') {
@@ -733,70 +747,92 @@ function Invoke-RecordRoundOnNetCon {
         }
     }
 
-    & $inspectNetCon $goOut $st
+    try {
+        & $inspectNetCon $goOut $st
 
-    $armRetry = 0
-    $maxArmRetries = 4
-    $armSince = Get-Date
-    while (-not $st['done'] -and ((Get-Date) -lt $st['deadline'])) {
-        if ($Process.HasExited) {
-            throw "cs2.exe -dedicated exited unexpectedly during round $RoundNum (code $($Process.ExitCode))"
-        }
-        $chunk = Read-NetConAvailable $Stream
-        if ($chunk) {
-            & $inspectNetCon $chunk $st
-            if ($st['done']) { break }
-        }
-        if (-not $st['dtrLoaded'] -and ($st['needsRestart'] -or ((Get-Date) - $armSince).TotalSeconds -ge 6.0)) {
-            if ($armRetry -ge $maxArmRetries) {
-                throw "DemoTracer failed to finish decoding and load round $RoundNum after $maxArmRetries retries."
+        $armRetry = 0
+        $maxArmRetries = 4
+        $armSince = Get-Date
+        while (-not $st['done'] -and ((Get-Date) -lt $st['deadline'])) {
+            if ($Process.HasExited) {
+                throw "cs2.exe -dedicated exited unexpectedly during round $RoundNum (code $($Process.ExitCode))"
             }
-            $armRetry++
-            $st['needsRestart'] = $false
-            Write-Output "[BATCH/REC] DTR still decoding on round_prestart (retry $armRetry/$maxArmRetries); restarting tv_record + mp_restartgame 1..."
-            Start-Sleep -Milliseconds 2200
-            [void](Send-NetConCommand $Stream 'tv_stoprecord' 800)
-            Remove-Item -LiteralPath $rawRecordedDem -Force -ErrorAction SilentlyContinue
+            $chunk = Read-NetConAvailable $Stream
+            if ($chunk) {
+                & $inspectNetCon $chunk $st
+                if ($st['done']) { break }
+            }
+            if (-not $st['dtrLoaded'] -and ($st['needsRestart'] -or ((Get-Date) - $armSince).TotalSeconds -ge 6.0)) {
+                if ($armRetry -ge $maxArmRetries) {
+                    throw "DemoTracer failed to finish decoding and load round $RoundNum after $maxArmRetries retries."
+                }
+                $armRetry++
+                $st['needsRestart'] = $false
+                Write-Output "[BATCH/REC] DTR still decoding on round_prestart (retry $armRetry/$maxArmRetries); restarting tv_record + mp_restartgame 1..."
+                Start-Sleep -Milliseconds 1500
+                [void](Send-NetConCommand $Stream 'tv_stoprecord' 700)
+                Remove-Item -LiteralPath $rawRecordedDem -Force -ErrorAction SilentlyContinue
 
-            $demoBaseName = "${Prefix}_r${armRetry}_" + [guid]::NewGuid().ToString('N').Substring(0, 8)
-            $rawRecordedDem = Join-Path $script:Cs2GameDir ($demoBaseName + '.dem')
-            [void]$TempDemoFiles.Add($rawRecordedDem)
+                $demoBaseName = "${Prefix}_r${armRetry}_" + [guid]::NewGuid().ToString('N').Substring(0, 8)
+                $rawRecordedDem = Join-Path $script:Cs2GameDir ($demoBaseName + '.dem')
+                [void]$TempDemoFiles.Add($rawRecordedDem)
 
-            $tvRetryOut = Send-NetConCommand $Stream "demo_writefullupdate_rate 5; tv_record_immediate 1; tv_record `"$demoBaseName`"" 400
-            if ($tvRetryOut) { Write-Output $tvRetryOut.Trim() }
-            $rstOut = Send-NetConCommand $Stream 'mp_restartgame 1' 1500
-            & $inspectNetCon $rstOut $st
-            $armSince = Get-Date
-            continue
+                $tvRetryOut = Send-NetConCommand $Stream "demo_writefullupdate_rate 5; tv_record_immediate 1; tv_record `"$demoBaseName`"" 400
+                if ($tvRetryOut) { Write-Output $tvRetryOut.Trim() }
+                $rstOut = Send-NetConCommand $Stream 'mp_restartgame 1' 1200
+                & $inspectNetCon $rstOut $st
+                $armSince = Get-Date
+                continue
+            }
+            Start-Sleep -Milliseconds 150
         }
-        Start-Sleep -Milliseconds 250
-    }
 
-    if (-not $st['done']) {
-        $diagOut = Send-NetConCommand $Stream 'csd_status; dtr_status' 1000
-        Write-Output $diagOut
-        throw "Timed out waiting for [CSD DONE] on round $RoundNum (dtrLoaded=$($st['dtrLoaded']) retries=$armRetry)."
+        if (-not $st['done']) {
+            $diagOut = Send-NetConCommand $Stream 'csd_status; dtr_status' 1000
+            Write-Output $diagOut
+            throw "Timed out waiting for [CSD DONE] on round $RoundNum (dtrLoaded=$($st['dtrLoaded']) retries=$armRetry)."
+        }
+        if ($st['doneLine'] -match 'kills_fired=0/' -and $ExpectedKills -gt 0) {
+            throw "Director fired 0 kills on round $RoundNum ($($st['doneLine']))."
+        }
+    } finally {
+        try {
+            if ($ClearAfter) {
+                [void](Send-NetConCommand $Stream 'tv_stoprecord; dtr_stop all; csd_clear; host_timescale 1; sv_cheats 0' 1500)
+            } else {
+                [void](Send-NetConCommand $Stream 'tv_stoprecord; dtr_stop all; host_timescale 1; sv_cheats 0' 1400)
+            }
+        } catch {}
     }
-    if ($st['doneLine'] -match 'kills_fired=0/' -and $ExpectedKills -gt 0) {
-        throw "Director fired 0 kills on round $RoundNum ($($st['doneLine']))."
-    }
-
-    if ($ClearAfter) {
-        [void](Send-NetConCommand $Stream 'tv_stoprecord; dtr_stop all; csd_clear' 2200)
-    } else {
-        [void](Send-NetConCommand $Stream 'tv_stoprecord; dtr_stop all' 1800)
-    }
-    Start-Sleep -Milliseconds 1200
+    Start-Sleep -Milliseconds 800
 
     if (-not (Test-Path -LiteralPath $rawRecordedDem -PathType Leaf) -or (Get-Item -LiteralPath $rawRecordedDem).Length -le 102400) {
         throw "Recorded CS2 demo missing or too small for round ${RoundNum}: $rawRecordedDem"
     }
     Copy-Item -LiteralPath $rawRecordedDem -Destination $FinalOut -Force
     Remove-Item -LiteralPath $rawRecordedDem -Force -ErrorAction SilentlyContinue
+
+    if ($effRecTs -gt 1.0) {
+        $exporterPath = Resolve-ExporterScriptPath
+        $nodeCmd = Get-Command 'node.exe' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+        if (-not $nodeCmd) { $nodeCmd = 'node' }
+        $cleanRes = Invoke-NodeCommandSafe $nodeCmd @($exporterPath, '--clean-cs2-demo', $FinalOut)
+        if ($cleanRes.exitCode -ne 0) {
+            throw ("Failed to scrub replicated convars from fast-recorded CS2 demo ($FinalOut): " + ($cleanRes.lines -join ' | '))
+        }
+        $clLine = @($cleanRes.lines | Where-Object { $_ -match '^\{.*"ok"\s*:\s*true' } | Select-Object -Last 1)
+        if ($clLine.Count -gt 0) {
+            try {
+                $cl = $clLine[0] | ConvertFrom-Json
+                Write-Output "[CSD CLEAN] round=$RoundNum timescale=${tsInv}x scrubbed=$(@($cl.dropped).Count) deltaBytes=$($cl.deltaBytes) elapsedMs=$($cl.elapsedMs)"
+            } catch {}
+        }
+    }
+
     $lenMb = [math]::Round((Get-Item -LiteralPath $FinalOut).Length / 1MB, 2)
     Write-Output "RECORDED_CS2_DEMO=$FinalOut ($lenMb MB)"
     if (-not $ClearAfter) {
-        Start-Sleep -Milliseconds 1500
+        Start-Sleep -Milliseconds 800
     }
 }
 
@@ -895,10 +931,13 @@ function Invoke-GroundProbeAndRebakeOnNetCon {
         $reqFwd = $probeReqPath.Replace('\', '/')
         $resFwd = $probeResPath.Replace('\', '/')
 
-        Write-Output "[CSD PROBE] Probing $($uncachedQueries.Count) uncached ground-Z keyframe(s) on $cleanMap..."
+        $effProbeTs = if ($NoFastTimescale) { 1.0 } else { [math]::Max(1.0, [math]::Min(8.0, [double]$ProbeTimescale)) }
+        $ptsInv = $effProbeTs.ToString('0.##', [Globalization.CultureInfo]::InvariantCulture)
+        $probePre = if ($effProbeTs -gt 1.0) { "sv_cheats 1; host_timescale $ptsInv; " } else { 'host_timescale 1; sv_cheats 0; ' }
+        Write-Output "[CSD PROBE] Probing $($uncachedQueries.Count) uncached ground-Z keyframe(s) on $cleanMap (timescale=${ptsInv}x)..."
         try {
-            [void](Send-NetConCommand $Stream 'mp_freezetime 0; mp_ignore_round_win_conditions 1; bot_zombie 1; bot_dont_shoot 1; mp_solid_teammates 0; sv_falldamage_scale 0; mp_restartgame 1' 2000)
-            Start-Sleep -Milliseconds 2200
+            [void](Send-NetConCommand $Stream "${probePre}mp_freezetime 0; mp_ignore_round_win_conditions 1; bot_zombie 1; bot_dont_shoot 1; mp_solid_teammates 0; sv_falldamage_scale 0; mp_restartgame 1" 1500)
+            Start-Sleep -Milliseconds ([int][math]::Max(600, [math]::Ceiling(2200.0 / $effProbeTs)))
 
             [void](Read-NetConAvailable $Stream)
             $cmdBytes = [Text.Encoding]::UTF8.GetBytes("csd_probe_ground `"$reqFwd`" `"$resFwd`"`r`n")
@@ -922,7 +961,7 @@ function Invoke-GroundProbeAndRebakeOnNetCon {
                     }
                     if ($probeDone -or $probeErr) { break }
                 }
-                Start-Sleep -Milliseconds 150
+                Start-Sleep -Milliseconds 100
             }
             if ($probeDone -and (Test-Path -LiteralPath $probeResPath -PathType Leaf)) {
                 try {
@@ -934,7 +973,7 @@ function Invoke-GroundProbeAndRebakeOnNetCon {
             }
         } finally {
             try {
-                [void](Send-NetConCommand $Stream 'bot_zombie 0; bot_dont_shoot 0; mp_ignore_round_win_conditions 0; mp_freezetime 6; sv_falldamage_scale 1' 1200)
+                [void](Send-NetConCommand $Stream 'host_timescale 1; sv_cheats 0; bot_zombie 0; bot_dont_shoot 0; mp_ignore_round_win_conditions 0; mp_freezetime 5; sv_falldamage_scale 1' 1000)
             } catch {}
             Remove-Item -LiteralPath $probeReqPath -Force -ErrorAction SilentlyContinue
         }
@@ -1025,7 +1064,9 @@ function Invoke-RecordDemo {
         $bootMap = if ($dirMeta.PSObject.Properties['sourceMap'] -and ([string]$dirMeta.sourceMap -eq 'de_anubis')) { 'de_ancient' } else { 'de_anubis' }
         $mapArg = Get-Cs2MapLaunchArg $Map $bootMap
         $args = "-dedicated -insecure -console -netconport $port +game_type 0 +game_mode 1 +mp_autokick 0 +sv_reliableavatardata 1 +tv_enable 1 +tv_snapshotrate 64 +tv_delay 0 +tv_record_immediate 1 +demo_writefullupdate_rate 5 +sv_lan 1 +sv_hibernate_when_empty 0 +bot_join_after_player 0 +bot_quota_mode normal +bot_quota 10 +mp_autoteambalance 0 +mp_limitteams 0 +mp_warmuptime 0 +mp_warmuptime_all_players_connected 0 +mp_round_restart_delay 4 +mp_maxrounds 99 +mp_halftime 0 $mapArg"
-        Write-Output "Starting CS2 dedicated CSTV recorder (map=$Map round=$Round est=${durationSec}s port=$port)..."
+        $effLogTs = if ($NoFastTimescale) { 1.0 } else { [math]::Max(1.0, [math]::Min(6.0, [double]$RecordTimescale)) }
+        $estWallLog = [math]::Max(10, [int][math]::Ceiling($durationSec / $effLogTs))
+        Write-Output "Starting CS2 dedicated CSTV recorder (map=$Map round=$Round dur=${durationSec}s est=${estWallLog}s@${effLogTs}x port=$port)..."
         $proc = Start-Process -FilePath $script:Cs2ExePath -ArgumentList $args -PassThru -WindowStyle Hidden
 
         $readyDeadline = (Get-Date).AddSeconds(60)
@@ -1074,8 +1115,8 @@ function Invoke-RecordDemo {
             Start-Sleep -Milliseconds 500
         }
         if (-not $botsReady) { throw "Dedicated server did not reach 10 ready bots in 30s. Last dtr_bots: $lastBotsOut" }
-        [void](Send-NetConCommand $stream 'mp_warmup_end; sv_reliableavatardata 1' 1500)
-        Start-Sleep -Milliseconds 1500
+        [void](Send-NetConCommand $stream 'mp_warmup_end; sv_reliableavatardata 1' 1200)
+        Start-Sleep -Milliseconds 800
 
         if (-not $NoGroundProbe) {
             $origFullDtr = [IO.Path]::GetFullPath($DtrPath)
@@ -1183,7 +1224,8 @@ function Invoke-RecordDemoBatch {
         $bootMap = if ($batchSrcMap -eq 'de_anubis') { 'de_ancient' } else { 'de_anubis' }
         $mapArg = Get-Cs2MapLaunchArg $sharedMap $bootMap
         $args = "-dedicated -insecure -console -netconport $port +game_type 0 +game_mode 1 +mp_autokick 0 +sv_reliableavatardata 1 +tv_enable 1 +tv_snapshotrate 64 +tv_delay 0 +tv_record_immediate 1 +demo_writefullupdate_rate 5 +sv_lan 1 +sv_hibernate_when_empty 0 +bot_join_after_player 0 +bot_quota_mode normal +bot_quota 10 +mp_autoteambalance 0 +mp_limitteams 0 +mp_warmuptime 0 +mp_warmuptime_all_players_connected 0 +mp_round_restart_delay 4 +mp_maxrounds 99 +mp_halftime 0 $mapArg"
-        Write-Output "Starting CS2 dedicated CSTV batch recorder (map=$sharedMap rounds=$($jobs.Count) port=$port)..."
+        $effBatchTs = if ($NoFastTimescale) { 1.0 } else { [math]::Max(1.0, [math]::Min(6.0, [double]$RecordTimescale)) }
+        Write-Output "Starting CS2 dedicated CSTV batch recorder (map=$sharedMap rounds=$($jobs.Count) timescale=${effBatchTs}x port=$port)..."
         $proc = Start-Process -FilePath $script:Cs2ExePath -ArgumentList $args -PassThru -WindowStyle Hidden
 
         $readyDeadline = (Get-Date).AddSeconds(60)
@@ -1232,8 +1274,8 @@ function Invoke-RecordDemoBatch {
             Start-Sleep -Milliseconds 500
         }
         if (-not $botsReady) { throw "Dedicated server did not reach 10 ready bots in 30s. Last dtr_bots: $lastBotsOut" }
-        [void](Send-NetConCommand $stream 'mp_warmup_end; sv_reliableavatardata 1' 1500)
-        Start-Sleep -Milliseconds 1500
+        [void](Send-NetConCommand $stream 'mp_warmup_end; sv_reliableavatardata 1' 1200)
+        Start-Sleep -Milliseconds 800
 
         if (-not $NoGroundProbe) {
             Invoke-GroundProbeAndRebakeOnNetCon -Process $proc -Stream $stream -Jobs @($jobs.ToArray()) -MapName $sharedMap -DtrMapName $liveServerMap
